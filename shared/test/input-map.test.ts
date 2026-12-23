@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { fromDevice, toDevice, toVideo, keyToMsg, leavesScreen, shortcutToMsg, textToMsgs, pasteToMsgs, inputToMsgs, wheelToSwipe } from "../input-map.ts";
+import { fromDevice, toDevice, toVideo, keyToMsg, leavesScreen, shortcutToMsg, textToMsgs, pasteToMsgs, inputToMsgs } from "../input-map.ts";
 
 describe("toDevice", () => {
   it("正常换算", () => {
@@ -149,119 +149,6 @@ describe("inputToMsgs", () => {
     assert.deepEqual(inputToMsgs({ isComposing: false, inputType: "insertCompositionText", data: "中" }), []);
     assert.deepEqual(inputToMsgs({ isComposing: false, inputType: "deleteContentBackward", data: null }), []);
     assert.deepEqual(inputToMsgs({ isComposing: false, inputType: "insertText", data: null }), []);
-  });
-});
-
-describe("wheelToSwipe", () => {
-  const device = { width: 1080, height: 2340 };
-  const at = { x: 540, y: 1170 };
-
-  it("deltaY=100 → 10 个点，首点触下 y=1170，尾点抬起 y=870，中间 8 个移动点", () => {
-    const steps = wheelToSwipe(100, at, device);
-    assert.equal(steps.length, 10);
-    assert.deepEqual(steps[0], { x: 540, y: 1170, down: true, delayMs: 0 });
-    assert.deepEqual(steps[9], { x: 540, y: 870, down: false, delayMs: 8 });
-    for (let i = 1; i <= 8; i++) {
-      assert.equal(steps[i].down, true, `step ${i} 应是 down:true`);
-      assert.equal(steps[i].delayMs, 8, `step ${i} 间隔应为 8ms`);
-    }
-  });
-
-  it("deltaY=-1000 → 位移上限 900 像素", () => {
-    const steps = wheelToSwipe(-1000, at, device);
-    assert.equal(Math.abs(steps[9].y - at.y), 900);
-  });
-
-  it("起点 y=100 往上滑 300，终点 y 夹到 0", () => {
-    const steps = wheelToSwipe(100, { x: 540, y: 100 }, device);
-    assert.equal(steps[9].y, 0);
-    assert.equal(steps[9].x, 540);
-  });
-
-  it("rotation=90 时 x 减小（屏幕上方），y 不变", () => {
-    const steps = wheelToSwipe(100, at, device, 90);
-    assert.equal(steps[0].x, 540);
-    assert.equal(steps[0].y, 1170);
-    assert.equal(steps[9].x, 240); // 540 - 300
-    assert.equal(steps[9].y, 1170); // y 不变
-    assert.equal(steps[9].down, false);
-  });
-
-  it("rotation=90 x 夹到 [0, width-1]", () => {
-    const steps = wheelToSwipe(100, { x: 200, y: 1170 }, device, 90);
-    assert.equal(steps[9].x, 0);
-    assert.equal(steps[9].y, 1170);
-  });
-
-  it("rotation=180 时 y 增大（屏幕上方方向与 0° 相反）", () => {
-    const steps = wheelToSwipe(100, at, device, 180);
-    assert.equal(steps[9].y, 1470); // 1170 + 300
-    assert.equal(steps[9].x, 540);
-  });
-
-  it("rotation=270 时 x 增大", () => {
-    const steps = wheelToSwipe(100, at, device, 270);
-    assert.equal(steps[9].x, 840); // 540 + 300
-    assert.equal(steps[9].y, 1170);
-  });
-
-  // --- 防误触安全检测 ---
-
-  it("deltaY=0 → 空数组，不会变成误触", () => {
-    assert.deepEqual(wheelToSwipe(0, at, device), []);
-  });
-
-  it("起点靠顶部（y=5，deltaY=2）：终点夹到 0，起点后移到 40，|start−end|=40≥40", () => {
-    // rawDist=6，endY=0，actDist=5<40 → 起点往下移到 endY+40=40
-    const steps = wheelToSwipe(2, { x: 540, y: 5 }, device);
-    assert.ok(steps.length > 0, "应返回非空序列");
-    assert.equal(steps[9].y, 0, "终点在顶边");
-    assert.ok(Math.abs(steps[0].y - steps[9].y) >= 40, "起止距离 ≥ 40px");
-    assert.equal(steps[0].y, 40, "起点后移到 40");
-  });
-
-  it("tiny delta 中间位置（deltaY=4）：后移后 |start−end|=40，返回非空序列", () => {
-    // rawDist=12，endY=1158，actDist=12<40 → 起点后移到 1198
-    const steps = wheelToSwipe(4, at, device);
-    assert.ok(steps.length > 0, "tiny delta 中间位置应能扩展");
-    assert.ok(Math.abs(steps[0].y - steps[9].y) >= 40, "起止距离 ≥ 40px");
-    assert.equal(steps[0].y, 1198, "起点后移");
-    assert.equal(steps[9].y, 1158, "终点在目标位置");
-  });
-
-  it("设备太小（height=30），滑动轴上最大可用距离 < 40 → 空数组", () => {
-    // endY=0，startY 夹到 29，|29-0|=29<40 → []
-    assert.deepEqual(wheelToSwipe(1, { x: 0, y: 1 }, { width: 1080, height: 30 }), []);
-  });
-
-  it("往上滚一点（deltaY=-4）：手指往下滑，起点在终点上方 40", () => {
-    // rawDist=-12，endY=1182，actDist=12<40 → 起点要在终点的反方向：1182-40=1142，不能是 1222（那是往下滚）
-    const steps = wheelToSwipe(-4, at, device);
-    assert.equal(steps[0].y, 1142, "起点在终点上方");
-    assert.equal(steps[9].y, 1182, "终点在目标位置");
-  });
-
-  it("起点靠底边（y=2330）往上滚：终点夹到 2339，起点移到 2299，不能返回空数组", () => {
-    const steps = wheelToSwipe(-100, { x: 540, y: 2330 }, device);
-    assert.ok(steps.length > 0, "底边附近往上滚也要发出滑动");
-    assert.equal(steps[0].y, 2299);
-    assert.equal(steps[9].y, 2339);
-  });
-
-  it("rotation=90 往上滚一点（deltaY=-4）：手指往 x 增大方向滑，起点在终点左边 40", () => {
-    // rawDist=-12，endX=552 → 起点 552-40=512
-    const steps = wheelToSwipe(-4, at, device, 90);
-    assert.equal(steps[0].x, 512);
-    assert.equal(steps[9].x, 552);
-  });
-
-  it("rotation=90 起点靠左（x=20，deltaY=10）：后移到 x=40，|40−0|=40≥40", () => {
-    // rawDist=30，endX=0，actDist=20<40 → startX 后移到 40
-    const steps = wheelToSwipe(10, { x: 20, y: 1170 }, device, 90);
-    assert.ok(steps.length > 0);
-    assert.equal(steps[0].x, 40, "起点 x 后移");
-    assert.equal(steps[9].x, 0, "终点 x 在左边");
-    assert.ok(Math.abs(steps[0].x - steps[9].x) >= 40);
   });
 });
 

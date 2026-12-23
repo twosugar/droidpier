@@ -1,7 +1,7 @@
 ---
 title: Clavier et saisie
 description: Comment la souris, le trackpad, le clavier, le texte non ASCII et les boutons de l’appareil parviennent à l’émulateur.
-sourceHash: 34d7c6882a09
+sourceHash: 6cc242630d0f
 ---
 
 ## Souris et trackpad
@@ -18,11 +18,11 @@ Après une rotation de l’appareil, la conversion utilise la nouvelle orientati
 ## Molette de défilement
 
 <!-- verify: phase 2 -->
-L’émulateur n’a pas d’entrée pour la molette, donc la page transforme le mouvement de la molette en un court balayage :
+L’émulateur n’a pas d’entrée pour la molette, donc la page transforme le mouvement de la molette en un doigt qui glisse sur l’écran :
 
-- Chaque tranche de 100 pixels de mouvement de molette devient un balayage de 300 pixels sur l’appareil, jusqu’à 900 pixels par balayage.
+- Chaque tranche de 100 pixels de mouvement de molette déplace le doigt de 300 pixels sur l’appareil. L’écran suit pendant le défilement.
 - Le balayage va dans le sens opposé à la molette : faire défiler vers le bas déplace le doigt vers le haut, comme sur un téléphone.
-- Les événements de molette survenant dans un intervalle de 50 ms sont fusionnés en un seul balayage.
+- Le doigt se lève peu après l’arrêt de la molette. Lorsqu’il atteint le bord de l’écran, il se lève et recommence.
 
 ## Clavier
 

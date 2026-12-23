@@ -17,11 +17,11 @@ After you rotate the device, the conversion uses the new orientation, so taps la
 ## Scroll wheel
 
 <!-- verify: phase 2 -->
-The emulator has no scroll-wheel input, so the page turns wheel movement into a short swipe:
+The emulator has no scroll-wheel input, so the page turns wheel movement into a finger dragging on the screen:
 
-- Every 100 pixels of wheel movement becomes a 300-pixel swipe on the device, up to 900 pixels per swipe.
+- Every 100 pixels of wheel movement moves the finger 300 pixels on the device. The screen follows while you scroll.
 - The swipe goes the opposite way to the wheel: scrolling down moves the finger up, like on a phone.
-- Wheel events within 50 ms are merged into one swipe.
+- The finger lifts shortly after the wheel stops. When it reaches the edge of the screen, it lifts and starts again.
 
 ## Keyboard
 

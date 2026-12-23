@@ -1,7 +1,7 @@
 ---
 title: Tastiera e input
 description: Come mouse, trackpad, tastiera, testo non ASCII e i pulsanti del dispositivo arrivano all’emulatore.
-sourceHash: 34d7c6882a09
+sourceHash: 6cc242630d0f
 ---
 
 ## Mouse e trackpad
@@ -18,11 +18,11 @@ Dopo aver ruotato il dispositivo, la conversione usa il nuovo orientamento, cos�
 ## Rotellina di scorrimento
 
 <!-- verify: phase 2 -->
-L’emulatore non ha un input per la rotellina, quindi la pagina trasforma il movimento della rotellina in un breve swipe:
+L’emulatore non ha un input per la rotellina, quindi la pagina trasforma il movimento della rotellina in un dito che trascina sullo schermo:
 
-- Ogni 100 pixel di movimento della rotellina diventano uno swipe di 300 pixel sul dispositivo, fino a 900 pixel per swipe.
+- Ogni 100 pixel di movimento della rotellina spostano il dito di 300 pixel sul dispositivo. Lo schermo segue mentre scorri.
 - Lo swipe va nella direzione opposta alla rotellina: scorrere verso il basso sposta il dito verso l’alto, come su un telefono.
-- Gli eventi della rotellina entro 50 ms vengono uniti in un unico swipe.
+- Il dito si solleva poco dopo l’arresto della rotellina. Quando raggiunge il bordo dello schermo, si solleva e ricomincia.
 
 ## Tastiera
 
