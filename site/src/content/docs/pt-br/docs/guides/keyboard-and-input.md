@@ -1,7 +1,7 @@
 ---
 title: Teclado e entrada
 description: Como mouse, trackpad, teclado, texto não ASCII e os botões do dispositivo chegam ao emulador.
-sourceHash: 34d7c6882a09
+sourceHash: 6cc242630d0f
 ---
 
 ## Mouse e trackpad
@@ -18,11 +18,11 @@ Depois que você gira o dispositivo, a conversão usa a nova orientação, entã
 ## Roda de rolagem
 
 <!-- verify: phase 2 -->
-O emulador não tem entrada de roda de rolagem, então a página transforma o movimento da roda em um deslize curto:
+O emulador não tem entrada de roda de rolagem, então a página transforma o movimento da roda em um dedo arrastando na tela:
 
-- Cada 100 pixels de movimento da roda viram um deslize de 300 pixels no dispositivo, até 900 pixels por deslize.
+- Cada 100 pixels de movimento da roda movem o dedo 300 pixels no dispositivo. A tela acompanha enquanto você rola.
 - O deslize vai no sentido oposto ao da roda: rolar para baixo move o dedo para cima, como em um celular.
-- Eventos de roda dentro de 50 ms são combinados em um único deslize.
+- O dedo se levanta logo depois que a roda para. Ao chegar à borda da tela, ele se levanta e começa de novo.
 
 ## Teclado
 

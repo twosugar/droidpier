@@ -1,7 +1,7 @@
 ---
 title: Teclado y entrada
 description: Cómo llegan al emulador el mouse, el trackpad, el teclado, el texto no ASCII y los botones del dispositivo.
-sourceHash: 34d7c6882a09
+sourceHash: 6cc242630d0f
 ---
 
 ## Mouse y trackpad
@@ -18,11 +18,11 @@ Después de rotar el dispositivo, la conversión usa la nueva orientación, así
 ## Rueda de desplazamiento
 
 <!-- verify: phase 2 -->
-El emulador no tiene entrada de rueda de desplazamiento, así que la página convierte el movimiento de la rueda en un deslizamiento corto:
+El emulador no tiene entrada de rueda de desplazamiento, así que la página convierte el movimiento de la rueda en un dedo que arrastra por la pantalla:
 
-- Cada 100 píxeles de movimiento de la rueda se convierten en un deslizamiento de 300 píxeles en el dispositivo, hasta 900 píxeles por deslizamiento.
+- Cada 100 píxeles de movimiento de la rueda mueven el dedo 300 píxeles en el dispositivo. La pantalla sigue el movimiento mientras te desplazas.
 - El deslizamiento va en sentido contrario a la rueda: desplazarse hacia abajo mueve el dedo hacia arriba, como en un teléfono.
-- Los eventos de rueda que ocurren dentro de 50 ms se combinan en un solo deslizamiento.
+- El dedo se levanta poco después de que la rueda se detiene. Al llegar al borde de la pantalla, se levanta y empieza de nuevo.
 
 ## Teclado
 

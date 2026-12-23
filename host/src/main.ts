@@ -1,4 +1,4 @@
-import { inputToMsgs, keyToMsg, leavesScreen, pasteToMsgs, shortcutToMsg, textToMsgs, toDevice, wheelToSwipe } from "../../shared/input-map.ts";
+import { inputToMsgs, keyToMsg, leavesScreen, pasteToMsgs, shortcutToMsg, textToMsgs, toDevice } from "../../shared/input-map.ts";
 import { failText } from "../../shared/fail-text.ts";
 import { drawHighlight } from "./highlight.ts";
 import { fitSize, frameLatencyMs } from "../../shared/screen.ts";
@@ -7,6 +7,7 @@ import { createPhoneList } from "./phone-list.ts";
 import { createConnection, type BootMsg, type ConnState, type VersionErrorCode } from "./connection.ts";
 import { createHeldKeys } from "./held-keys.ts";
 import { createPointerTracker } from "./pointer.ts";
+import { createWheelDrag } from "./wheel-drag.ts";
 import { isDevtoolsSrc } from "./devtools-src.ts";
 import { gatewayAnswers, gatewayPort, isLoopbackHost, isSupportedBrowser, parsePort, siteOrigin, type LocalPermission } from "./launch.ts";
 import { createRenderer } from "./renderer.ts";
@@ -311,6 +312,8 @@ export async function createHost(player: Player) {
     },
     onReady: (d, sn, extra) => {
       connection++;
+      // 没走完的滚轮是给上一个会话的
+      wheelDrag.cancel();
       // 换了设备（或重连）：旧画面不算这台的
       if (extra.deviceId !== deviceId) {
         painted = false;
@@ -339,6 +342,7 @@ export async function createHost(player: Player) {
       if (r === rotation) return;
       // 方向变了，正按着的手指按旧方向换算过，先抬起
       pointer.cancel();
+      wheelDrag.cancel();
       clearHighlight();
       rotation = r;
       if (turnRelayout !== null) clearTimeout(turnRelayout);
@@ -469,61 +473,17 @@ export async function createHost(player: Player) {
 
   const heldKeys = createHeldKeys((m) => conn.send(m));
 
-  // 滚轮转滑动：50ms 合并，滑动发完再发下一组
-  let wheelAccDelta = 0;
-  let wheelAt = { x: 0, y: 0 };
-  let wheelTimer: ReturnType<typeof setTimeout> | null = null;
-  let swipeSending = false;
-  let swipePendingDelta = 0;
-  let swipePendingAt = { x: 0, y: 0 };
-  let swipeGen = 0;
-  let swipeLastX = 0;
-  let swipeLastY = 0;
+  const wheelDrag = createWheelDrag((m) => conn.send(m), () => ({ device, rotation }));
   // 原生滚动（caps.scroll）的累加
   let scrollAcc = { dx: 0, dy: 0 };
   let scrollAt = { x: 0, y: 0 };
   let scrollTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // 中断滚轮滑动：无论是否在发，都清掉还没触发的合并 timer 和累积；正在发时补发 touch-up
-  function abortWheelSwipe(): void {
-    if (wheelTimer !== null) { clearTimeout(wheelTimer); wheelTimer = null; }
-    wheelAccDelta = 0;
-    swipePendingDelta = 0;
-    if (!swipeSending) return;
-    swipeGen++;
-    swipeSending = false;
-    conn.send({ t: "touch", x: swipeLastX, y: swipeLastY, down: false });
-  }
-
-  async function sendWheelSwipe(deltaY: number, at: { x: number; y: number }): Promise<void> {
-    const steps = wheelToSwipe(deltaY, at, device, rotation);
-    if (steps.length === 0) return; // 位移为 0 或不足 min-swipe，丢弃
-    const gen = ++swipeGen;
-    swipeSending = true;
-    swipeLastX = at.x;
-    swipeLastY = at.y;
-    for (const step of steps) {
-      if (step.delayMs > 0) await new Promise<void>((r) => setTimeout(r, step.delayMs));
-      if (swipeGen !== gen) return; // 已被中断，调用方已补发 touch-up
-      conn.send({ t: "touch", x: step.x, y: step.y, down: step.down });
-      swipeLastX = step.x;
-      swipeLastY = step.y;
-    }
-    if (swipeGen !== gen) return;
-    swipeSending = false;
-    if (swipePendingDelta !== 0) {
-      const pd = swipePendingDelta;
-      const pa = swipePendingAt;
-      swipePendingDelta = 0;
-      sendWheelSwipe(pd, pa);
-    }
-  }
-
   // 失焦或页面隐藏时补发 keyup 并释放触摸，防止 Android 侧卡键/卡触
   const releaseAll = () => {
     heldKeys.releaseAll();
     pointer.cancel();
-    abortWheelSwipe(); // 页面隐藏后 timer 被节流到 ≥1s，必须立即中断
+    wheelDrag.cancel(); // 页面隐藏后 timer 被节流到 ≥1s，必须立即抬起
   };
 
   // 鼠标按下状态，供滚轮处理器判断是否有拖拽进行中
@@ -548,7 +508,7 @@ export async function createHost(player: Player) {
     if (e.button !== 0 || !device.width) return;
     e.preventDefault();
     pointerIsDown = true;
-    abortWheelSwipe(); // 中断进行中的滚轮滑动，防止 pointer id 0 上 touch 事件交叉
+    wheelDrag.cancel(); // 滚轮的手指先抬起，防止 pointer id 0 上 touch 事件交叉
     ime.focus({ preventScroll: true });
     try {
       canvas.setPointerCapture(e.pointerId);
@@ -598,24 +558,7 @@ export async function createHost(player: Player) {
       return;
     }
     if (dy === 0) return; // 纯横向滚动（Shift+wheel 等），忽略
-    if (swipeSending) {
-      swipePendingDelta += dy;
-      swipePendingAt = at;
-      return;
-    }
-    wheelAccDelta += dy;
-    wheelAt = at;
-    if (wheelTimer !== null) clearTimeout(wheelTimer);
-    wheelTimer = setTimeout(() => {
-      wheelTimer = null;
-      // 指针已按下：这次滑动会和拖拽交叉，丢掉
-      if (pointerIsDown || wheelAccDelta === 0) return;
-      // 位移太小时不发、保留累积，等后续滚动补足；wheelToSwipe 返回 [] 判断
-      if (wheelToSwipe(wheelAccDelta, wheelAt, device, rotation).length === 0) return;
-      const delta = wheelAccDelta;
-      wheelAccDelta = 0;
-      sendWheelSwipe(delta, wheelAt);
-    }, 50);
+    wheelDrag.wheel(dy, at);
   }, { passive: false });
   canvas.addEventListener("focus", () => ime.focus({ preventScroll: true }));
 

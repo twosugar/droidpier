@@ -1,7 +1,7 @@
 ---
 title: Tastatur und Eingabe
 description: Wie Maus, Trackpad, Tastatur, Nicht-ASCII-Text und die Gerätetasten den Emulator erreichen.
-sourceHash: 34d7c6882a09
+sourceHash: 6cc242630d0f
 ---
 
 ## Maus und Trackpad
@@ -18,11 +18,11 @@ Nachdem Sie das Gerät gedreht haben, verwendet die Umrechnung die neue Ausricht
 ## Mausrad
 
 <!-- verify: phase 2 -->
-Der Emulator hat keine Mausrad-Eingabe, daher wandelt die Seite Mausradbewegungen in eine kurze Wischgeste um:
+Der Emulator hat keine Mausrad-Eingabe, daher wandelt die Seite Mausradbewegungen in einen Finger um, der über den Bildschirm zieht:
 
-- Je 100 Pixel Mausradbewegung werden zu einer Wischgeste von 300 Pixeln auf dem Gerät, höchstens 900 Pixel pro Wischgeste.
+- Je 100 Pixel Mausradbewegung bewegen den Finger auf dem Gerät um 300 Pixel. Der Bildschirm folgt, während du scrollst.
 - Die Wischgeste verläuft entgegengesetzt zum Mausrad: Scrollen nach unten bewegt den Finger nach oben, wie auf einem Smartphone.
-- Mausrad-Ereignisse innerhalb von 50 ms werden zu einer Wischgeste zusammengefasst.
+- Kurz nachdem das Mausrad stoppt, hebt der Finger ab. Erreicht er den Bildschirmrand, hebt er ab und setzt neu an.
 
 ## Tastatur
 

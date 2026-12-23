@@ -161,63 +161,10 @@ export function inputToMsgs(e: { isComposing: boolean; inputType: string; data: 
   return textToMsgs(e.data);
 }
 
-/** 各旋转下「屏幕上方」在设备面板的方向向量（供 wheelToSwipe 使用）。 */
-const WHEEL_DIR: Record<Rotation, { dx: number; dy: number }> = {
+/** 各旋转下「屏幕上方」在设备面板的方向向量。 */
+export const SCREEN_UP: Record<Rotation, { dx: number; dy: number }> = {
   0:   { dx: 0,  dy: -1 },
   90:  { dx: -1, dy: 0  },
   180: { dx: 0,  dy: 1  },
   270: { dx: 1,  dy: 0  },
 };
-
-/** 滚轮滑动的最小安全位移（设备像素）；低于此值的位移会被回退为 []，避免退化成误触 tap。 */
-const MIN_SWIPE_PX = 40;
-
-/**
- * 把滚轮位移换算成设备上的滑动序列（触下 + 8 步移动 + 抬起，共 10 个点）。
- * - 100px deltaY → 300px 滑动；上限 900px。
- * - 方向与 deltaY 相反：往下滚（deltaY>0）手指往上滑。
- * - rotation 决定「屏幕向上」在设备面板里的方向，与 toDevice 惯例一致。
- * - 返回 [] 表示不应发送（deltaY=0，或设备边缘处无论如何凑不到 MIN_SWIPE_PX）。
- */
-export function wheelToSwipe(
-  deltaY: number,
-  at: { x: number; y: number },
-  device: { width: number; height: number },
-  rotation: Rotation = 0
-): Array<{ x: number; y: number; down: boolean; delayMs: number }> {
-  if (deltaY === 0) return [];
-
-  const rawDist = Math.sign(deltaY) * Math.min(Math.abs(deltaY) * 3, 900);
-  const dir = WHEEL_DIR[rotation];
-  const endX = Math.max(0, Math.min(device.width - 1, at.x + dir.dx * rawDist));
-  const endY = Math.max(0, Math.min(device.height - 1, at.y + dir.dy * rawDist));
-
-  // 夹边后实际位移；不足 MIN_SWIPE_PX 时把起点沿滑动的反方向移，确保够长。滑动方向是 dir 乘 deltaY 的符号，往上滚时和 dir 相反
-  const actDist = dir.dx !== 0 ? Math.abs(endX - at.x) : Math.abs(endY - at.y);
-  let startX = at.x;
-  let startY = at.y;
-  if (actDist < MIN_SWIPE_PX) {
-    const back = Math.sign(deltaY) * MIN_SWIPE_PX;
-    if (dir.dx !== 0) {
-      startX = Math.max(0, Math.min(device.width - 1, endX - dir.dx * back));
-    } else {
-      startY = Math.max(0, Math.min(device.height - 1, endY - dir.dy * back));
-    }
-    const newDist = dir.dx !== 0 ? Math.abs(endX - startX) : Math.abs(endY - startY);
-    if (newDist < MIN_SWIPE_PX) return []; // 设备空间不够，放弃
-  }
-
-  const pts: Array<{ x: number; y: number; down: boolean; delayMs: number }> = [];
-  pts.push({ x: startX, y: startY, down: true, delayMs: 0 });
-  for (let i = 1; i <= 8; i++) {
-    const t = i / 8;
-    pts.push({
-      x: Math.round(startX + (endX - startX) * t),
-      y: Math.round(startY + (endY - startY) * t),
-      down: true,
-      delayMs: 8,
-    });
-  }
-  pts.push({ x: endX, y: endY, down: false, delayMs: 8 });
-  return pts;
-}
