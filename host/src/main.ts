@@ -208,7 +208,7 @@ export async function createHost(player: Player) {
     if (tsMs !== null) latencyMs = frameLatencyMs(Date.now(), tsMs);
   });
   // 真机的 H.264：解码后的 VideoFrame 交给同一个渲染器
-  // 解码器出错时让网关重发配置包和关键帧（pause + resume 会重新订阅）；2 秒内最多一次，免得坏流来回重试
+  // 解码器出错、积压丢过帧时让网关重发配置包和关键帧（pause + resume 会重新订阅）；2 秒内最多一次，免得坏流来回重试
   let lastRestart = 0;
   const video = createVideoPipe({
     makeDecoder: (codec, onError) => webCodecsDecoder(codec, (f) => renderer.putVideoFrame(f), (e) => {
@@ -216,7 +216,8 @@ export async function createHost(player: Player) {
       onError();
     }),
     requestRestart: () => {
-      if (Date.now() - lastRestart < 2000) return;
+      // 页面在后台时已经让网关停推了，这里的 resume 会把推流又打开；回到前台时本来就会 resume、重新要关键帧
+      if (document.hidden || Date.now() - lastRestart < 2000) return;
       lastRestart = Date.now();
       conn.send({ t: "pause" });
       conn.send({ t: "resume" });

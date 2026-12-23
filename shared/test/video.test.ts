@@ -119,3 +119,29 @@ test("createVideoPipe：解码器出错后丢掉它、请求重来；新配置�
   assert.equal(made.length, 2);
   assert.equal(made[1].decoded, 1);
 });
+
+test("createVideoPipe：积压丢帧后请求重来，直到等来关键帧；刚接上等第一个关键帧时不请求", () => {
+  let queue = 0;
+  let restarts = 0;
+  const pipe = createVideoPipe({
+    makeDecoder: () => ({ decode: () => {}, close: () => {}, queueSize: () => queue }),
+    requestRestart: () => void restarts++,
+  });
+  const delta = new Uint8Array([0x41]);
+  pipe.push(h(0, "config"), SPS);
+  pipe.push(h(1, "delta"), delta);
+  assert.equal(restarts, 0);
+  pipe.push(h(2, "key"), new Uint8Array([0x65]));
+  queue = 9;
+  pipe.push(h(3, "delta"), delta);
+  assert.equal(restarts, 1);
+  // 上一次可能被调用方的限频吞掉
+  pipe.push(h(4, "delta"), delta);
+  assert.equal(restarts, 2);
+  queue = 0;
+  pipe.push(h(5, "config"), SPS);
+  pipe.push(h(6, "delta"), delta);
+  pipe.push(h(7, "key"), new Uint8Array([0x65]));
+  pipe.push(h(8, "delta"), delta);
+  assert.equal(restarts, 2);
+});
