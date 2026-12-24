@@ -176,7 +176,15 @@ const note = (s: string) => {
 };
 
 let serial: number | undefined;
-let last: EmulatorSession | null = null;
+// 开着的会话：当前设备和分屏里的（gateway/src/session-cache.ts）
+const opened = new Set<EmulatorSession>();
+const keep = (s: EmulatorSession) => {
+  opened.add(s);
+  s.onClosed(() => void opened.delete(s));
+};
+const closeOpened = () => {
+  for (const s of [...opened]) s.close();
+};
 
 // 真机列表：discover 要靠它认出真机 id，所以先建
 const phones = createPhones({ stream: adb.stream, exec: adb.device });
@@ -225,7 +233,7 @@ mumu.start();
 const iosSims = createIosSims({ simctl, devicePlist: (udid) => readFile(iosSimDevicePlist(udid), "utf8"), log: note });
 // 画面程序不知道模拟器关没关机，停在最后一帧一直跑：列表里这台不再是开机状态时关掉会话，页面才知道它没了
 iosSims.onChange(() => {
-  if (last && last.caps.adb === false && !iosSims.booted(last.id)) last.close();
+  for (const s of [...opened]) if (s.caps.adb === false && !iosSims.booted(s.id)) s.close();
   for (const [udid, e] of iosInspectors) {
     if (iosSims.booted(udid)) continue;
     e.inspector.close();
@@ -292,7 +300,7 @@ async function discover(avdName?: string): Promise<EmulatorSession | null> {
   if (avdName && iosSims.booted(avdName)) {
     const name = iosSims.list()?.find((x) => x.udid === avdName)?.name ?? avdName;
     const s = await connectIosSim(avdName, name, { spawnHelper: spawnSimHelper, ...simctlDeviceOps(avdName), homeButton: hasHomeButton(iosSims.deviceType(avdName)), log: note });
-    last = s;
+    keep(s);
     note(`已连接 iOS 模拟器 ${name}（${s.device.width}x${s.device.height}）`);
     s.onClosed(() => note(`iOS 模拟器 ${name} 已断开`));
     return s;
@@ -300,7 +308,7 @@ async function discover(avdName?: string): Promise<EmulatorSession | null> {
   // 真机：连不上时把原因抛给 use，页面能看到（模拟器那边吞成 null 是因为 ticker 会反复发现）
   if (avdName && phones.list().some((p) => p.id === avdName && p.state === "device")) {
     const s = await connectPhone(avdName, phoneDeps(avdName));
-    last = s;
+    keep(s);
     note(`已连接真机 ${avdName}（${s.device.width}x${s.device.height}）`);
     s.onClosed(() => note(`真机 ${avdName} 已断开`));
     return s;
@@ -313,7 +321,7 @@ async function discover(avdName?: string): Promise<EmulatorSession | null> {
   try {
     const s = await connectEmulator(running);
     serial = running.serial;
-    last = s;
+    keep(s);
     note(`已连接 emulator-${running.serial}（gRPC ${running.grpcPort}，${s.device.width}x${s.device.height}）`);
     s.onClosed(() => note(`emulator-${running.serial} 已退出`));
     // 不等它：模拟器可能还在开机，等开机完成后在后台改（gateway/src/private-dns.ts）
@@ -375,7 +383,7 @@ srv = await startServer({
     pollMs: 1000,
   }),
   // 还没装模拟器程序时没有 emulator -list-avds 可跑，设备列表就是空的
-  avd: { list: async () => (existsSync(emulatorBin()) ? listAvds() : []), start: (name) => startAvd(name), stop: (serial) => stopAvd(serial), use: getSession.use, rename: (name, displayName) => renameAvd(name, displayName), delete: (name) => deleteAvd(name) },
+  avd: { list: async () => (existsSync(emulatorBin()) ? listAvds() : []), start: (name) => startAvd(name), stop: (serial) => stopAvd(serial), use: getSession.use, view: getSession.view, rename: (name, displayName) => renameAvd(name, displayName), delete: (name) => deleteAvd(name) },
   setup: {
     check: () => checkEnv(realEnvDeps()),
     installer,
@@ -412,7 +420,7 @@ srv = await startServer({
 }).catch(async (e: NodeJS.ErrnoException) => {
   if (e.code !== "EADDRINUSE") throw e;
   // 启动前查过端口还是被抢了（两次几乎同时运行）
-  last?.close();
+  closeOpened();
   const pageUrl = buildPageUrl(process.argv, port);
   exitBusy(await explainBusyPort({ port, pageUrl, ownVersion: VERSION }), pageUrl);
 });
@@ -454,7 +462,7 @@ const cleanup = () => (cleaning ??= (async () => {
     closeServer: srv ? () => srv!.close() : undefined,
   });
   await mcpListener?.close();
-  last?.close();
+  closeOpened();
   // 等取消订阅时异步删除 mmap 临时文件
   await new Promise((r) => setTimeout(r, 200));
 })());

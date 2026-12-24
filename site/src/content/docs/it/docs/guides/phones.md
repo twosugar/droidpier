@@ -1,10 +1,10 @@
 ---
 title: Telefoni
 description: Usa un telefono Android via USB nella pagina - cosa serve, come passare al telefono e cosa funziona in modo diverso rispetto a un emulatore.
-sourceHash: 9d3199c6c7cf
+sourceHash: 81f640c1c502
 ---
 
-Oltre ai dispositivi virtuali Android, la pagina può mostrare un vero telefono Android collegato al tuo Mac con un cavo USB. La pagina mostra comunque un dispositivo alla volta: il telefono o un emulatore.
+Oltre ai dispositivi virtuali Android, la pagina può mostrare un vero telefono Android collegato al tuo Mac con un cavo USB.
 
 ## Cosa ti serve
 

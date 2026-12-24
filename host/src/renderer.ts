@@ -28,6 +28,8 @@ export function createRenderer(canvas: HTMLCanvasElement, onDraw: (tsMs: number 
   shown(): { pixels: Uint8Array; width: number; height: number } | null;
   /** 最后画到画布上的视频帧（截图用），没有时为 null。 */
   shownVideo(): VideoFrame | null;
+  /** 不再用了：放掉帧和 WebGL 上下文（浏览器只留 16 个，多了会丢掉最早的）。 */
+  dispose(): void;
 } {
   const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: false })!;
   const shader = (type: number, src: string) => {
@@ -124,5 +126,9 @@ export function createRenderer(canvas: HTMLCanvasElement, onDraw: (tsMs: number 
     },
     shown: () => shown,
     shownVideo: () => shownVideo,
+    dispose() {
+      this.forget();
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    },
   };
 }

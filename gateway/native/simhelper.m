@@ -11,7 +11,8 @@
 // stdin：一行一个 JSON 命令。{"t":"touch","x":..,"y":..,"down":true|false,"edge":0..4}（帧缓冲像素；edge 是从哪条屏幕边缘
 //   开始的系统手势，3 是底边：全面屏的回主屏、多任务要带上它，系统才认，2026-11-22 iOS 18.3 实测）、{"t":"keyframe"}、
 //   {"t":"button","source":..,"down":..}（硬件按键，source 见 gateway/src/ios-keys.ts）、{"t":"hidkey","usage":..,"down":..}（键盘，USB HID 键码）、
-//   {"t":"hinge","angle":0..180}（折叠机的铰链角度，0 合上、180 展开）、{"t":"orient","value":"portrait"|"landscape-right"|"pud"|"landscape-left"}（设备朝向）
+//   {"t":"hinge","angle":0..180}（折叠机的铰链角度，0 合上、180 展开）、{"t":"orient","value":"portrait"|"landscape-right"|"pud"|"landscape-left"}（设备朝向）、
+//   {"t":"size","width":..,"height":..}（视频不用比这更大，按比例缩小了再编码；0 是原始尺寸）
 // stdin 关闭即退出。
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -62,6 +63,8 @@ static BOOL deviceMotion, hingeAngle, canRotate;
 // 按下时发给的屏：手指抬起前不换，开合铰链时旧屏上不会留下一根抬不起来的手指。只在 inputQ 上用
 static uint64_t touchTarget;
 static size_t outW, outH;
+// 转正后、缩小前的尺寸；maxW x maxH 是网关要的视频大小（0 不缩）。都只在 encodeQ 上用
+static size_t uprightW, uprightH, maxW, maxH;
 static VTPixelRotationSessionRef rotator;
 static CVPixelBufferPoolRef rotatedPool;
 static VTCompressionSessionRef encoder;
@@ -210,16 +213,24 @@ static void encodeCurrent(void) {
   size_t w = IOSurfaceGetWidth(s), h = IOSurfaceGetHeight(s);
   size_t ow = rotationDeg % 180 ? h : w, oh = rotationDeg % 180 ? w : h;
   // 90 和 270（0 和 180）转正后尺寸一样，方向变了也要重发 ready，网关才知道触摸按哪个方向换算
-  if (w != fbWidth || h != fbHeight || ow != outW || oh != outH || rotationDeg != sentRotation) {
-    sentRotation = rotationDeg;
-    fbWidth = w;
-    fbHeight = h;
-    outW = ow;
-    outH = oh;
+  BOOL changed = w != fbWidth || h != fbHeight || ow != uprightW || oh != uprightH || rotationDeg != sentRotation;
+  // 缩小由编码器做（输入比会话尺寸大时 VideoToolbox 自己缩）；宽高取偶数，H.264 的 4:2:0 要求
+  double scale = maxW && maxH ? fmin(1, fmax((double)maxW / ow, (double)maxH / oh)) : 1;
+  size_t vw = scale < 1 ? (size_t)lround(ow * scale / 2) * 2 : ow, vh = scale < 1 ? (size_t)lround(oh * scale / 2) * 2 : oh;
+  if (changed || vw != outW || vh != outH) {
+    outW = vw;
+    outH = vh;
     if (encoder) { VTCompressionSessionInvalidate(encoder); CFRelease(encoder); encoder = NULL; }
     if (rotatedPool) { CVPixelBufferPoolRelease(rotatedPool); rotatedPool = NULL; }
     lastConfig = nil;
     forceKey = YES;
+  }
+  if (changed) {
+    sentRotation = rotationDeg;
+    fbWidth = w;
+    fbHeight = h;
+    uprightW = ow;
+    uprightH = oh;
     event(@{@"t": @"ready", @"width": @(fbWidth), @"height": @(fbHeight), @"rotation": @(rotationDeg),
             @"rotate": @(canRotate), @"hinge": @(hingeAngle)});
   }
@@ -233,7 +244,7 @@ static void encodeCurrent(void) {
     VTSessionSetProperty(rotator, kVTPixelRotationPropertyKey_Rotation, angle);
     if (!rotatedPool) {
       NSDictionary *attrs = @{(id)kCVPixelBufferPixelFormatTypeKey: @(CVPixelBufferGetPixelFormatType(pb)),
-                              (id)kCVPixelBufferWidthKey: @(outW), (id)kCVPixelBufferHeightKey: @(outH),
+                              (id)kCVPixelBufferWidthKey: @(uprightW), (id)kCVPixelBufferHeightKey: @(uprightH),
                               (id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
       CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attrs, &rotatedPool);
     }
@@ -701,6 +712,14 @@ int main(int argc, char **argv) {
           dispatch_async(inputQ, ^{
             if (deviceMotion) vendorSend(@"orientation-picker-control", @"enum", value);
             else purpleOrient(purple);
+          });
+        } else if ([t isEqual:@"size"]) {
+          size_t mw = [m[@"width"] unsignedIntValue], mh = [m[@"height"] unsignedIntValue];
+          dispatch_async(encodeQ, ^{
+            if (mw == maxW && mh == maxH) return;
+            maxW = mw;
+            maxH = mh;
+            encodeFresh();
           });
         } else if ([t isEqual:@"keyframe"]) {
           dispatch_async(encodeQ, ^{ forceKey = YES; lastConfig = nil; encodeFresh(); });

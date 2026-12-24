@@ -1,10 +1,10 @@
 ---
 title: 휴대폰
 description: Android 휴대폰을 USB로 연결해 페이지에서 사용하기 - 필요한 것, 전환 방법, 에뮬레이터와 다르게 동작하는 점.
-sourceHash: 9d3199c6c7cf
+sourceHash: 81f640c1c502
 ---
 
-페이지는 Android 가상 기기뿐 아니라 USB 케이블로 Mac에 연결한 실제 Android 휴대폰도 보여 줄 수 있습니다. 페이지는 여전히 한 번에 한 기기, 즉 휴대폰이나 에뮬레이터 중 하나만 보여 줍니다.
+페이지는 Android 가상 기기뿐 아니라 USB 케이블로 Mac에 연결한 실제 Android 휴대폰도 보여 줄 수 있습니다.
 
 ## 필요한 것
 

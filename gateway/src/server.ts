@@ -7,6 +7,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import { LatestFrame } from "./latest-frame.ts";
 import { createVideoSender } from "./video-sender.ts";
+import type { SessionView } from "./session-cache.ts";
 import { CLOSE_UNKNOWN_SOCKET, DEVTOOLS_FRONTEND_ORIGIN, frontendFileUrl, inspectUrl, LOCAL_FRONTEND_PATH, localFrontendUrl, parseDevtoolsPath, proxyDevtools, type DevtoolsSession } from "./devtools-proxy.ts";
 import { browserView, createInspectorSlot, liveValue, pageBox, pickMapping, scaleRect, toPageCss, toPanel, type HighlightTarget, type InspectPointer } from "./inspect.ts";
 import { checkHost, checkUpgrade, createTickets, type Tickets } from "./auth.ts";
@@ -83,6 +84,8 @@ type Frame = { h: FrameHeader; data: Buffer };
 type Conn = {
   ws: WebSocket;
   helloSeen: boolean;
+  /** 分屏里的一格：固定看这台设备（hello 的 view），不跟着当前设备切换。 */
+  view?: { name: string; release?: () => void; opening: boolean; retryAt: number };
   session?: EmulatorSession;
   /** 上次在 ready 里告诉页面的设备尺寸：折叠机换屏后尺寸会变，要重发 ready。 */
   sentDevice?: { width: number; height: number };
@@ -105,6 +108,8 @@ export type AvdOps = {
   stop(serial: number): Promise<void>;
   /** 切到这台运行中的 AVD，没在运行（或没开 gRPC）返回 null。 */
   use(name: string): Promise<EmulatorSession | null>;
+  /** 分屏里的一格：另外拿这台设备的会话，不换当前设备；用完 release。没在运行返回 null。 */
+  view?(name: string): Promise<SessionView | null>;
   /** 改显示名（name 是 id）；名字不合规、没有这台 AVD、写不了文件时抛错，错误信息给用户看。 */
   rename(name: string, displayName: string): Promise<void>;
   /** 删掉这台 AVD（.ini 和数据目录）；没有这台、运行中、目录不归它时抛错，错误信息给用户看。 */
@@ -374,12 +379,12 @@ export async function startServer(opts: {
     if (!shared) byPage.set(key, (shared = createSharedChannel(() => ins.open(appId, pageId))));
     return shared.attach(kind);
   };
-  // 页面最近一次接上的设备：MCP 操作的「当前设备」就是它
+  // 页面最近一次接上的、分屏里选中的设备：MCP 操作的「当前设备」就是它
   let lastShown: EmulatorSession | null = null;
   // 开着的 iOS 调试界面连接，按模拟器记：换设备、会话关掉时断开
   const iosProxies = new Set<{ ws: WebSocket; udid: string }>();
-  const dropIosProxies = (keep?: string) => {
-    for (const p of [...iosProxies]) if (p.udid !== keep) p.ws.terminate();
+  const dropIosProxies = (keep: (udid: string) => boolean) => {
+    for (const p of [...iosProxies]) if (!keep(p.udid)) p.ws.terminate();
   };
   // 可以嵌 iOS 调试界面的页面：Droidpier 的页面（公网页面和网关自己的页面），即 allowedOrigins
   const webInspectorParents = () => opts.allowedOrigins;
@@ -635,6 +640,9 @@ export async function startServer(opts: {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(localize(m, langOf.get(ws) ?? "zh")));
   };
   const live = () => [...conns].filter((c) => c.helloSeen && c.ws.readyState === c.ws.OPEN);
+  // 跟着当前设备走的页面：不算分屏里固定看一台的
+  const following = () => live().filter((c) => !c.view);
+  const idle = (c: Conn) => !c.session && !c.view;
   const broadcast = (m: Localizable<ServerMsg>, only: (c: Conn) => boolean = () => true) => {
     for (const c of live()) if (only(c)) send(c.ws, m);
   };
@@ -674,14 +682,14 @@ export async function startServer(opts: {
   const reconnectPinned = () => {
     // 重启中的手机由重启流程自己重连：开机动画阶段 adb 就上线了，那时 scrcpy 起不来，在这里重连只会失败一次就不再试
     if (!pinned || reconnecting || !opts.avd || rebooting?.id === pinned || !usablePhone(pinned) || liveSession(pinned)) return;
-    if (!live().some((c) => !c.session)) return;
+    if (!live().some(idle)) return;
     const id = pinned;
     reconnecting = true;
     serially(async () => (pinned === id && usablePhone(id) && !liveSession(id) ? use(id) : null)).then(
-      (s) => { if (s && pinned === id) for (const c of live()) if (!c.session) c.attach(s); },
+      (s) => { if (s && pinned === id) for (const c of live()) if (idle(c)) c.attach(s); },
       (e: Error) => {
         log(`重新连接 ${id} 失败：${e.message}`);
-        broadcast({ t: "error", message: withReason({ en: `Reconnecting ${id} failed`, zh: `重新连接 ${id} 失败` }, e) }, (c) => !c.session);
+        broadcast({ t: "error", message: withReason({ en: `Reconnecting ${id} failed`, zh: `重新连接 ${id} 失败` }, e) }, idle);
       },
     ).finally(() => { reconnecting = false; });
   };
@@ -695,9 +703,11 @@ export async function startServer(opts: {
   const booting = () => [...jobs].some((j) => j.progress === "spawning" || j.progress === "booting");
   const sendBoot = (j: StartJob) => broadcast({ t: "boot", name: j.name, progress: j.progress, ...(j.error ? { error: j.error } : {}) });
   const switchTo = (s: EmulatorSession) => {
-    if (debug && debug.id !== s.id) dropDebug();
-    dropIosProxies(s.id);
-    for (const c of live()) c.attach(s);
+    // 分屏里还有格子看着的设备，调试不断
+    const inView = (id: string) => live().some((c) => c.view && c.session?.id === id);
+    if (debug && debug.id !== s.id && !inView(debug.id)) dropDebug();
+    dropIosProxies((udid) => udid === s.id || inView(udid));
+    for (const c of following()) c.attach(s);
   };
   // 会话退出：解绑它的连接并告知页面，连接保持打开，等下一台出现
   const watch = (s: EmulatorSession) => {
@@ -782,17 +792,17 @@ export async function startServer(opts: {
           else {
             broadcast({ t: "error", message: { en: `${job.name} has started, but its gRPC cannot be reached`, zh: `${job.name} 已开机，但连不上它的 gRPC` } });
             // 这些连接之前收到过 booting，要告诉它们开机这条路结束了
-            broadcast({ t: "status", state: "no-emulator" }, (c) => !c.session);
+            broadcast({ t: "status", state: "no-emulator" }, idle);
           }
         },
         () => {
           jobs.delete(job);
           sendBoot(job);
-          broadcast({ t: "status", state: "no-emulator" }, (c) => !c.session);
+          broadcast({ t: "status", state: "no-emulator" }, idle);
         },
       );
     }
-    if (job.progress !== "ready") broadcast({ t: "status", state: "booting" }, (c) => !c.session);
+    if (job.progress !== "ready") broadcast({ t: "status", state: "booting" }, idle);
     sendBoot(job);
   };
 
@@ -886,18 +896,45 @@ export async function startServer(opts: {
       return { ids, job: { avd: { name: m.name, device: m.device, image: image!.pkg, ramMb: ramMbFor(image!.apiLevel) } } };
     });
 
+  // 分屏里的一格接上它的设备。连不上、设备关了又开都靠 ticker 再来一次：隔 3 秒，免得一直连不上的那台刷日志
+  const openView = async (c: Conn): Promise<void> => {
+    const v = c.view!;
+    if (c.session || v.opening || !opts.avd?.view || Date.now() < v.retryAt) return;
+    // 名字的规则同 use；删着的、重启着的先不连
+    const known = usablePhone(v.name) || usableIosSim(v.name) || !avdNameErrorMsg(v.name, []);
+    if (!known || deleting.has(v.name) || rebooting?.id === v.name) return;
+    v.opening = true;
+    try {
+      const got = await opts.avd.view(v.name);
+      if (!got) return;
+      if (!conns.has(c)) return got.release();
+      v.release = got.release;
+      c.attach(got.session);
+    } catch (e) {
+      log(`分屏连不上 ${v.name}：${(e as Error).message}`);
+    } finally {
+      v.opening = false;
+      if (!c.session) {
+        // 第一次就没连上时页面还在「连接中」：告诉它现在没有这台设备，连上后会再收到 ready
+        if (v.retryAt === 0) send(c.ws, { t: "status", state: "no-emulator" });
+        v.retryAt = Date.now() + 3000;
+      }
+    }
+  };
+
   // 每个周期：广播进行中的开机进度；没有在开机时，给没会话的连接重新发现模拟器（接管外部启动的）
   let polling = false;
   const ticker = setInterval(async () => {
     for (const j of jobs) sendBoot(j);
+    for (const c of live()) if (c.view) void openView(c);
     if (polling || booting()) return;
-    if (!live().some((c) => !c.session)) return;
+    if (!live().some(idle)) return;
     // 用户选的真机掉线了：等它插回（phones.onChange 重连），不拿模拟器顶上
     if (pinned) return;
     polling = true;
     try {
       const s = await opts.getSession().catch(() => null);
-      if (s) for (const c of live()) if (!c.session) c.attach(s);
+      if (s) for (const c of live()) if (idle(c)) c.attach(s);
     } finally {
       polling = false;
     }
@@ -1029,7 +1066,7 @@ export async function startServer(opts: {
           conn.stats.sent++;
           conn.stats.bytes += p.data.length;
           sender.push(p);
-        });
+        }, conn.view ? size : undefined);
         ses.requestKeyFrame?.();
         return;
       }
@@ -1068,7 +1105,8 @@ export async function startServer(opts: {
     };
     const attach = (s: EmulatorSession) => {
       conn.session = s;
-      lastShown = s;
+      // 分屏里选中的那台还在时不抢：页面会用 select 说选中了谁
+      if (!conn.view && !live().some((c) => c.view && c.session === lastShown)) lastShown = s;
       // 按着的手指属于旧会话，新会话里没有按下
       lastTouch = null;
       // 上一台还排着没发的帧不能跟在 ready 后面发出去，页面会当成这台的画面
@@ -1087,6 +1125,7 @@ export async function startServer(opts: {
       unsubscribe?.();
       unsubscribe = undefined;
       conn.session = undefined;
+      conn.view?.release?.();
       // 换了设备或断开：画着的高亮和算好的位置都作废
       inspector.relocate();
       iosUnlight();
@@ -1525,12 +1564,12 @@ export async function startServer(opts: {
         return;
       }
       const back = waiting.filter((c) => c.ws.readyState === c.ws.OPEN && !c.session);
-      if (result === "done" && opts.avd && live().some((c) => !c.session)) {
+      if (result === "done" && opts.avd && live().some(idle)) {
         try {
           // 和插回重连一样排在换设备的链上；用户这期间切到了别的设备就不再连回来。
           // 重启期间新开的页面也在等这台手机，一起接上
           const next = await serially(async () => (pinned === s.id ? use(s.id) : null));
-          if (next) for (const c of live()) if (!c.session) c.attach(next);
+          if (next) for (const c of live()) if (idle(c)) c.attach(next);
         } catch (e) {
           result = "failed";
           error = textOf(e);
@@ -1538,7 +1577,7 @@ export async function startServer(opts: {
       }
       log(`${s.id} 重启结束：${result}${error ? `（${msgOf(error).zh}）` : ""}`);
       // 没接上的页面（包括重启期间新开的）都离开「重启中」；重启结果只发给点了重启时就在的页面
-      for (const c of live()) if (!c.session) send(c.ws, { t: "status", state: isPhone(s) ? "phone-closed" : "emulator-closed" });
+      for (const c of live()) if (idle(c) || (back.includes(c) && !c.session)) send(c.ws, { t: "status", state: isPhone(s) ? "phone-closed" : "emulator-closed" });
       for (const c of back) send(c.ws, { t: "reboot", result, ...(error ? { error } : {}) });
       // 没连回来的（失败、两分钟没开机完）交还给插回重连
       reconnectPinned();
@@ -1565,6 +1604,11 @@ export async function startServer(opts: {
         langOf.set(ws, m.lang ?? "zh");
         size = { width: m.width, height: m.height };
         send(ws, { t: "gateway", level: GATEWAY_LEVEL, version: opts.version ?? "", service: opts.service === true, autoUpdate: opts.update?.autoUpdate === true });
+        // 分屏里的一格只要画面和输入：设备列表、环境检查由页面跟着当前设备的那条连接收
+        if (m.view !== undefined) {
+          conn.view = { name: m.view, opening: false, retryAt: 0 };
+          return openView(conn);
+        }
         if (opts.setup) {
           const env = await checkEnv();
           send(ws, { t: "env", ...env });
@@ -1668,6 +1712,9 @@ export async function startServer(opts: {
           ));
           break;
         }
+        case "select":
+          if (conn.session) lastShown = conn.session;
+          break;
         case "pause":
           paused = true;
           subscribe();
@@ -2010,6 +2057,7 @@ export async function startServer(opts: {
       logSub?.close();
       logSub = undefined;
       conns.delete(conn);
+      conn.view?.release?.();
       clearTimeout(relocateTimer);
       for (const [t, c] of ticketOwners) if (c === conn) ticketOwners.delete(t);
     });
@@ -2043,7 +2091,7 @@ export async function startServer(opts: {
   const chosenSession = () => serially(async () => {
     if (!pinned) return opts.getSession();
     const s = pinnedSession ?? (opts.avd && rebooting?.id !== pinned && usablePhone(pinned) ? await use(pinned) : null);
-    if (s) for (const c of live()) if (!c.session) c.attach(s);
+    if (s) for (const c of live()) if (idle(c)) c.attach(s);
     return s;
   });
   const mcpSession = async () => {

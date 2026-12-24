@@ -1,10 +1,10 @@
 ---
 title: Celulares
 description: Use um celular Android por USB na página - o que ele precisa, como alternar para ele e o que funciona de forma diferente de um emulador.
-sourceHash: 9d3199c6c7cf
+sourceHash: 81f640c1c502
 ---
 
-Além dos dispositivos virtuais Android, a página pode mostrar um celular Android real conectado ao seu Mac por um cabo USB. A página continua mostrando um dispositivo por vez: o celular ou um emulador.
+Além dos dispositivos virtuais Android, a página pode mostrar um celular Android real conectado ao seu Mac por um cabo USB.
 
 ## O que você precisa
 

@@ -13,6 +13,7 @@ Droidpier replaces the Android Studio emulator window with a page in Chrome or E
 - Back, Home, Recents, volume, power, rotate (the whole device turns), screenshots, restart; the Android Studio emulator's
   shortcuts for these keys work once you click the screen (⌘⌫ Back, ⇧⌘H Home, ⌘O Recents, ⌘P power, ⌘= / ⌘- volume,
   ⌘← / ⌘→ rotate left / right, ⌘S screenshot)
+- Split view: running emulators, phones and iOS simulators side by side, up to four, each driven on its own; switch to one device from the toolbar
 - Device list: start and stop AVDs, rename and delete them, create a device by picking a model and Android version
 - H5 debugging: inspect a WebView page in an embedded DevTools, see its network requests, point it at a local dev server
 - iOS Simulator (needs Xcode installed, not running): list, start and shut down simulators, see the screen, tap, swipe, type and paste, Home / Back / Recents, rotate, screenshots, install a simulator build by dropping it on the screen (`.app`, `.zip` or `.ipa`), and H5 debugging of Safari pages and inspectable WebViews in WebKit's own Web Inspector

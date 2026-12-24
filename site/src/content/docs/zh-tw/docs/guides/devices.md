@@ -1,10 +1,10 @@
 ---
 title: 裝置
 description: 列出 Android 虛擬裝置，從頁面啟動和停止它們，並接管已在執行的模擬器。
-sourceHash: 52b2e4fabec1
+sourceHash: df03689746ee
 ---
 
-這裡的裝置是指 Mac 上的 Android 虛擬裝置（AVD）。頁面每次顯示一個裝置。透過 USB 連接的 Android 手機，請參閱[手機](/zh-tw/docs/guides/phones/)。
+這裡的裝置是指 Mac 上的 Android 虛擬裝置（AVD）。頁面會並排顯示正在執行的裝置，最多四台。透過 USB 連接的 Android 手機，請參閱[手機](/zh-tw/docs/guides/phones/)。
 
 ## 裝置清單
 
@@ -19,6 +19,12 @@ sourceHash: 52b2e4fabec1
 
 <!-- verify: phase 2 -->
 解析度、RAM 和 Android 版本來自 `~/.android/avd/<name>.avd/` 中各 AVD 的 `config.ini`。如果你設定了 `ANDROID_AVD_HOME`，閘道會讀取該目錄。如果 `config.ini` 中某欄位缺失，則顯示為空白。
+
+## 同時顯示多台裝置
+
+執行中的模擬器、手機和 iOS 模擬器一起顯示在畫面區。點一台裝置就選取它：工具列、H5 主控台和記錄面板都對選取的這台生效，鍵盤輸入也會傳給它。點裝置上方的關閉按鈕可以不顯示它，在清單裡點它會重新顯示；已經顯示四台時，它會佔用最後一個位置。
+
+工具列裡的 Split view 按鈕可在顯示所有裝置和只顯示選取的那台之間切換，選擇會記在這個瀏覽器裡。分割畫面需要較新的閘道；閘道較舊時，頁面只顯示一台裝置。
 
 ## 啟動裝置
 

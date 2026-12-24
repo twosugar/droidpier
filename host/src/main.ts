@@ -18,7 +18,8 @@ import { parseZoom, ZOOM_STEPS } from "../../shared/zoom.ts";
 import { readPref, writePref } from "./prefs.ts";
 import { parseTheme, THEMES } from "../../shared/theme.ts";
 import { LANGS, parseLang, setLangSource, t, type Lang } from "../../shared/i18n.ts";
-import { registerTools } from "./webmcp.ts";
+import { registerTools, type ToolDeps } from "./webmcp.ts";
+import { createViews, type View } from "./views.ts";
 import { gatewayBanner, gatewayBelow, shouldRequestUpdate, timeoutText, tooOldText, type GatewayBanner, type GatewayInfo, type UpdateReport } from "./gateway-update.ts";
 import type { LogFilter } from "../../shared/logcat.ts";
 import { type IosSimInfo, isIosSimUdid, type MumuInfo, GATEWAY_LEVEL, INSTALL_IDS, installCmd, type AvdCatalog, type AvdInfo, type ClientMsg, type EnvItemId, type EnvReport, type HighlightBox, type InstallProgress, type DeviceCaps, type Licence, type Rotation } from "../../shared/protocol.ts";
@@ -44,6 +45,8 @@ const PROXY_LEVEL = 7;
 const INDICATE_LEVEL = 8;
 // 从这个级别起网关能给 iOS 模拟器装 App（拖进来的 .app、.zip、.ipa）；旧网关回「暂不支持」
 const IOS_APP_LEVEL = 9;
+// 从这个级别起一条连接能固定看一台设备（hello 的 view）；更旧的网关没有分屏
+const SPLIT_LEVEL = 13;
 // 从这个级别起网关按页面的语言发文字（hello 的 lang、lang 消息）；旧网关不认 lang 消息，不发
 const LANG_LEVEL = 10;
 
@@ -76,6 +79,9 @@ const ZOOM_KEY = "droidpier.zoom";
 // 页面外观存在这台浏览器里；存储不可用（隐私模式等）时每次都跟随系统
 const THEME_KEY = "droidpier.theme";
 const SIDEBAR_KEY = "droidpier.sidebar";
+// 分屏开关（默认开）和用户从分屏里关掉的设备，存在这台浏览器里
+const SPLIT_KEY = "droidpier.split";
+const SPLIT_CLOSED_KEY = "droidpier.splitClosed";
 // 界面语言存在这台浏览器里，默认英文；host 自己的提示也按它出（shared/i18n.ts）
 const LANG_KEY = "droidpier.lang";
 let hostLang: Lang = parseLang(readPref(LANG_KEY));
@@ -89,8 +95,66 @@ const TURN_RELAYOUT_MS = 300;
 type Player = { hostEvent(name: string, payload: unknown): void };
 type Boot = BootMsg & { seconds: number };
 
-/** nsh web.host 入口：把模拟器画面按比例放进 testID="screen"，转发输入，回答 emu.* 调用。 */
+/** 几个画面共用的：事件的序号、每次 ready 的编号（截图认它）、只有一个的 DevTools。 */
+type Shared = { rev: number; connections: number; devtools: HTMLIFrameElement; devtoolsPage: { socket: string; id: string } | null; devtoolsGen: number };
+
+/** nsh web.host 入口：把模拟器画面按比例放进 testID="screen"（分屏时每格一个 screen-<编号>），转发输入，回答 emu.* 调用。 */
 export async function createHost(player: Player) {
+  // DevTools 前端（appspot）嵌在页面里，连的是 127.0.0.1 网关：Chrome 的本地网络访问检查要求 iframe 显式委托权限，
+  // 不加 allow 时 WebSocket 报 ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS（实测 Chrome 157）
+  const devtools = document.createElement("iframe");
+  devtools.title = "DevTools";
+  devtools.allow = "local-network-access; local-network; loopback-network; clipboard-write";
+  devtools.style.cssText = "position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff";
+  const shared: Shared = { rev: 0, connections: 0, devtools, devtoolsPage: null, devtoolsGen: 0 };
+  const tools = new WeakMap<View, ToolDeps>();
+  const views = createViews({
+    make: (view, emit, activate) => {
+      const v = createView({ hostEvent: emit }, shared, view, activate);
+      tools.set(v, v.tools);
+      return v;
+    },
+    hostEvent: (name, payload) => player.hostEvent(name, payload),
+    find: (id) => document.querySelector(`[data-testid="${id}"]`),
+  });
+  // 占位 View 由 nsh 渲染；出现后把画面和 DevTools 放进去，被重新渲染移走时放回
+  const attach = () => {
+    views.mount();
+    const dslot = document.querySelector('[data-testid="devtools"]');
+    if (dslot && devtools.parentElement !== dslot) dslot.appendChild(devtools);
+  };
+  new MutationObserver(attach).observe(document.documentElement, { childList: true, subtree: true });
+  attach();
+  window.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer!.dropEffect = "none";
+  });
+  window.addEventListener("drop", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  // 浏览器里的 AI 助手（WebMCP）能调用的工具，操作选中的画面；会改状态的操作在 webmcp.ts 里先弹确认
+  registerTools(new Proxy({} as ToolDeps, {
+    get: (_, k) => tools.get(k === "avds" || k === "phones" ? views.primary() : views.active())![k as keyof ToolDeps],
+  }));
+  return { call: (name: string, args: unknown) => views.call(name, args) };
+}
+
+const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+
+/**
+ * 一台设备的画面：网关连接、画布、输入。view 是固定看的设备（分屏里的一格），null 是跟着网关当前设备走的那个，
+ * 设备列表、环境检查、网关更新只由它管。
+ */
+function createView(player: Player, shared: Shared, view: string | null, activate: () => void): View & { tools: ToolDeps } {
+  const primary = view === null;
+  // dispose 时一起去掉的 window / document 监听
+  const gone = new AbortController();
+  const { signal } = gone;
+  // 页面不显示它（用户把它从分屏里关掉了）：和标签页在后台一样，网关停推画面
+  let shown = true;
+  // 分屏里选中的是不是它；告诉网关，AI 客户端（MCP）操作的就是选中的这台
+  let active = primary;
+  const tellSelected = () => { if (active && splitOk()) conn.control({ t: "select" }); };
+  const inBackground = () => document.hidden || !shown;
   let dpr = window.devicePixelRatio || 1;
   let rotation: Rotation = 0;
   // DevTools 的选择元素模式开着、网关知道页面位置（见下面的 setInspect）
@@ -145,8 +209,6 @@ export async function createHost(player: Player) {
   // 页面状态只存在这里：App 挂载前发的事件会丢，App 挂载后靠 emu.status 一次拿全
   let state: ConnState | VersionErrorCode | "unsupported-browser" = "connecting";
   let upgrade: string | null = null;
-  // 每发一次 emu.status 事件加一；App 用它丢掉比已应用的旧的那份
-  let rev = 0;
   // 这次连接上网关报的功能级别（undefined：还没收到；null：旧网关）、它对 update 的最近回复，和据此给页面的提示
   let gateway: GatewayInfo | null | undefined;
   let updateReport: UpdateReport | null = null;
@@ -193,7 +255,7 @@ export async function createHost(player: Player) {
   let draws = 0;
   // 这台设备连上后画出过画面没有：真机、MuMu 刚开机时要等好几秒才有第一帧，页面这期间说「正在等待画面」
   let painted = false;
-  /** 每收到一次 ready 加一，见 webmcp.ts 的 ToolDeps.connection。 */
+  /** 每收到一次 ready 换一个新的，见 webmcp.ts 的 ToolDeps.connection。 */
   let connection = 0;
   let latencyMs = 0;
   let stats = { fps: 0, latencyMs: 0 };
@@ -217,7 +279,7 @@ export async function createHost(player: Player) {
     }),
     requestRestart: () => {
       // 页面在后台时已经让网关停推了，这里的 resume 会把推流又打开；回到前台时本来就会 resume、重新要关键帧
-      if (document.hidden || Date.now() - lastRestart < 2000) return;
+      if (inBackground() || Date.now() - lastRestart < 2000) return;
       lastRestart = Date.now();
       conn.send({ t: "pause" });
       conn.send({ t: "resume" });
@@ -233,7 +295,7 @@ export async function createHost(player: Player) {
   let env: EnvReport | null = null;
   let installs: InstallProgress[] = [];
   let license: Licence | null = null;
-  const setupEvent = () => player.hostEvent("emu.setup", { env, installs, license, rev: ++rev });
+  const setupEvent = () => player.hostEvent("emu.setup", { env, installs, license, rev: ++shared.rev });
   // 创建设备对话框的目录：App 调 emu.catalog 时向网关要一份新的，先返回手上的
   let catalog: AvdCatalog | null = null;
 
@@ -245,13 +307,13 @@ export async function createHost(player: Player) {
   const iosSims = createPhoneList<IosSimInfo>((list) => player.hostEvent("emu.iosSims", { list }));
   let avdWaiters: Array<(l: AvdInfo[]) => void> = [];
   const boots = new Map<string, { since: number; last: Boot }>();
-  const refreshAvds = () => conn.control({ t: "avds" });
+  const refreshAvds = () => primary && conn.control({ t: "avds" });
 
   // 拖进来的文件：传输状态只在这里，App 靠 emu.status 拿全、之后靠 emu.uploads 事件（带 rev）
   const uploads = createUploads({
     send: (m) => conn.control(m),
     sendBinary: (b) => conn.sendBinary(b),
-    onChange: (list) => player.hostEvent("emu.uploads", { list, rev: ++rev }),
+    onChange: (list) => player.hostEvent("emu.uploads", { list, rev: ++shared.rev }),
     onNotice: (text) => player.hostEvent("emu.notice", { text }),
     replyTimeoutMs: 10_000,
   });
@@ -260,22 +322,24 @@ export async function createHost(player: Player) {
   if (!supported) state = "unsupported-browser";
   const logcatOn = () => (gateway?.level ?? 0) >= LOGCAT_LEVEL;
   const nshOn = () => (gateway?.level ?? 0) >= NSH_LEVEL;
-  const statusEvent = () => player.hostEvent("emu.status", { state, serial, deviceId, kind, caps, device, upgrade, logcat: logcatOn(), nsh: nshOn(), painted, rev: ++rev });
+  const splitOk = () => (gateway?.level ?? 0) >= SPLIT_LEVEL;
+  const statusEvent = () => player.hostEvent("emu.status", { state, serial, deviceId, kind, caps, device, upgrade, logcat: logcatOn(), nsh: nshOn(), painted, rev: ++shared.rev });
   // 横幅的文字按 host 的语言生成：换语言时（emu.setLang）重新推一次
   const gatewayEvent = () => {
     gatewayNote = gateway === undefined ? null : gatewayBanner(gateway, GATEWAY_LEVEL, updateReport, INSTALL);
-    player.hostEvent("emu.gateway", { banner: gatewayNote, rev: ++rev });
+    player.hostEvent("emu.gateway", { banner: gatewayNote, rev: ++shared.rev });
   };
   const requestUpdate = () => {
-    if (gateway !== undefined && shouldRequestUpdate(gateway, GATEWAY_LEVEL)) conn.control({ t: "update" });
+    if (primary && gateway !== undefined && shouldRequestUpdate(gateway, GATEWAY_LEVEL)) conn.control({ t: "update" });
   };
   // 推迟了、下载站还没新版本、失败了：每两分钟再让网关查一次（网关那边一分钟最多查一次）
-  setInterval(() => {
+  const updateTimer = setInterval(() => {
     const s = updateReport?.state;
     if (s === "deferred" || s === "latest" || s === "failed") requestUpdate();
   }, 2 * 60_000);
   const conn = !supported ? idleConnection() : createConnection({
     url: `ws://127.0.0.1:${GATEWAY_PORT}`,
+    ...(view === null ? {} : { view }),
     installCmd: INSTALL,
     hidden: () => document.hidden,
     pageIsPublic: !isLoopbackHost(location.hostname),
@@ -288,7 +352,7 @@ export async function createHost(player: Player) {
       installs = [];
       license = null;
       setupEvent();
-      if (document.hidden) conn.control({ t: "pause" });
+      if (inBackground()) conn.control({ t: "pause" });
       refreshAvds();
     },
     onState: (s) => {
@@ -312,7 +376,7 @@ export async function createHost(player: Player) {
       if (prev !== s && s !== "connecting" && s !== "disconnected") refreshAvds();
     },
     onReady: (d, sn, extra) => {
-      connection++;
+      connection = ++shared.connections;
       // 没走完的滚轮是给上一个会话的
       wheelDrag.cancel();
       // 换了设备（或重连）：旧画面不算这台的
@@ -330,6 +394,7 @@ export async function createHost(player: Player) {
       oriented = false;
       layout(false);
       statusEvent();
+      tellSelected();
       refreshAvds();
     },
     onInspectMode: (on, mapped) => setInspect(on && mapped),
@@ -431,7 +496,7 @@ export async function createHost(player: Player) {
     },
     onCatalog: (c) => {
       catalog = c;
-      player.hostEvent("emu.catalog", { catalog, rev: ++rev });
+      player.hostEvent("emu.catalog", { catalog, rev: ++shared.rev });
     },
     // gateway：网关报的错（页面据此放开「启动中…」「切换中…」：网关不认这次操作时只回一条 error）
     onError: (message) => player.hostEvent("emu.notice", { text: message, error: true, gateway: true }),
@@ -454,7 +519,7 @@ export async function createHost(player: Player) {
   });
   paint();
 
-  setInterval(() => {
+  const statsTimer = setInterval(() => {
     stats = { fps: draws, latencyMs: draws ? latencyMs : stats.latencyMs };
     draws = 0;
     player.hostEvent("emu.stats", stats);
@@ -470,7 +535,7 @@ export async function createHost(player: Player) {
         layout(false);
         watchDpr();
       },
-      { once: true }
+      { once: true, signal }
     );
   };
   watchDpr();
@@ -508,6 +573,8 @@ export async function createHost(player: Player) {
     const at = toDevice({ x: e.clientX, y: e.clientY }, canvas.getBoundingClientRect(), device, rotation);
     conn.send({ t: "inspectPointer", kind, x: at.x, y: at.y });
   };
+  // 点到、聚焦到、把文件拖到哪个画面，哪个就是选中的；capture：赶在它自己的处理之前
+  for (const type of ["pointerdown", "focusin", "dragenter"]) box.addEventListener(type, activate, { capture: true });
   canvas.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !device.width) return;
     e.preventDefault();
@@ -611,19 +678,20 @@ export async function createHost(player: Player) {
   ime.addEventListener("focus", keyboardEvent);
   ime.addEventListener("blur", keyboardEvent);
   canvas.addEventListener("blur", releaseAll);
-  window.addEventListener("blur", releaseAll);
+  window.addEventListener("blur", releaseAll, { signal });
   // 标签页在后台时让网关停推画面
   document.addEventListener("visibilitychange", () => {
     player.hostEvent("emu.visibility", { hidden: document.hidden });
-    if (document.hidden) {
-      releaseAll();
-      conn.control({ t: "pause" });
-    } else {
+    if (!document.hidden) {
       conn.wake();
-      conn.control({ t: "resume" });
       refreshAvds();
     }
-  });
+    syncPaused();
+  }, { signal });
+  function syncPaused() {
+    if (inBackground()) releaseAll();
+    conn.control({ t: inBackground() ? "pause" : "resume" });
+  }
   ime.addEventListener("compositionend", (e) => {
     if (e.data) for (const m of textToMsgs(e.data)) conn.send(m);
     ime.value = "";
@@ -663,7 +731,6 @@ export async function createHost(player: Player) {
     picker.value = "";
     takeFiles(list);
   });
-  const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes("Files");
   let dragDepth = 0;
   let shownBlocked: string | null = null;
   const dragEvent = (active: boolean) => {
@@ -706,39 +773,7 @@ export async function createHost(player: Player) {
       (err: Error) => player.hostEvent("emu.notice", { text: t({ en: `Failed to read folder: ${err.message}`, zh: `读文件夹失败：${err.message}` }), error: true }),
     );
   });
-  window.addEventListener("dragover", (e) => {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    e.dataTransfer!.dropEffect = "none";
-  });
-  window.addEventListener("drop", (e) => { if (hasFiles(e)) e.preventDefault(); });
-
-  // 占位 View 由 nsh 渲染；出现后把画面和 DevTools 放进去，被重新渲染移走时放回
-  // DevTools 前端（appspot）嵌在页面里，连的是 127.0.0.1 网关：Chrome 的本地网络访问检查要求 iframe 显式委托权限，
-  // 不加 allow 时 WebSocket 报 ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS（实测 Chrome 157）
-  const devtools = document.createElement("iframe");
-  devtools.title = "DevTools";
-  devtools.allow = "local-network-access; local-network; loopback-network; clipboard-write";
-  devtools.style.cssText = "position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff";
-  // 地址里的票据只能用一次，重新加载要再要一个地址
-  let devtoolsPage: { socket: string; id: string } | null = null;
-  // 每次关闭控制台加一：关闭前发出的 inspect，回复晚到时不再打开
-  let devtoolsGen = 0;
-  const attach = () => {
-    const slot = document.querySelector('[data-testid="screen"]');
-    if (slot && box.parentElement !== slot) {
-      if (box.parentElement) ro.unobserve(box.parentElement);
-      slot.appendChild(box);
-      ro.observe(slot);
-    }
-    const dslot = document.querySelector('[data-testid="devtools"]');
-    if (dslot && devtools.parentElement !== dslot) dslot.appendChild(devtools);
-  };
-  new MutationObserver(attach).observe(document.documentElement, { childList: true, subtree: true });
-  attach();
-
-  // 浏览器里的 AI 助手（WebMCP）能调用的工具；会改状态的操作在 webmcp.ts 里先弹确认
-  registerTools({
+  const tools: ToolDeps = {
     connected: () => state === "connected" && device.width > 0,
     device: () => device,
     rotation: () => rotation,
@@ -786,7 +821,7 @@ export async function createHost(player: Player) {
     caps: () => caps,
     logcatSupported: () => (gateway?.level ?? 0) >= LOGCAT_READ_LEVEL,
     readLogcat: (filter, limit) => conn.request({ t: "logcatRead", filter, limit }).then((r) => ({ lines: r.lines, error: r.error })),
-  });
+  };
 
   const sent = (m: ClientMsg) => ({ ok: conn.send(m) });
   const ctl = (m: ClientMsg) => ({ ok: conn.control(m) });
@@ -828,13 +863,13 @@ export async function createHost(player: Player) {
   };
 
   const inspect = (page: { socket: string; id: string }) => {
-    const gen = devtoolsGen;
+    const gen = shared.devtoolsGen;
     return conn.request({ t: "inspect", ...page }).then((r) => {
-      if (gen !== devtoolsGen) return { cancelled: true };
+      if (gen !== shared.devtoolsGen) return { cancelled: true };
       if ("url" in r) {
         if (!isDevtoolsSrc(r.url, String(GATEWAY_PORT))) return { error: t({ en: "DevTools page URL is untrusted and was rejected", zh: "DevTools 前端地址不可信，已拒绝打开" }) };
-        devtoolsPage = page;
-        devtools.src = r.url;
+        shared.devtoolsPage = page;
+        shared.devtools.src = r.url;
         return { opened: true };
       }
       if ("hint" in r) return { hint: r.hint };
@@ -843,7 +878,51 @@ export async function createHost(player: Player) {
   };
 
   return {
-    call(name: string, args: { key?: string; text?: string; name?: string; address?: string; dir?: string } | undefined) {
+    tools,
+    info: () => ({ state, deviceId, kind, caps, device, rotation, painted, split: splitOk() }),
+    mount(slot) {
+      if (box.parentElement === slot) return;
+      if (box.parentElement) ro.unobserve(box.parentElement);
+      if (!slot) return box.remove();
+      slot.appendChild(box);
+      ro.observe(slot);
+    },
+    setShown(on) {
+      if (on === shown) return;
+      shown = on;
+      syncPaused();
+    },
+    setActive(on) {
+      active = on;
+      if (!on) {
+        // 选择元素、日志只对着选中的画面
+        releaseAll();
+        setInspect(false);
+        conn.send({ t: "logcatClose" });
+        return;
+      }
+      tellSelected();
+      statusEvent();
+      player.hostEvent("emu.orientation", { rotation, turned: false });
+      player.hostEvent("emu.stats", stats);
+      player.hostEvent("emu.uploads", { list: uploads.list(), rev: ++shared.rev });
+      player.hostEvent("emu.inspectMode", { on: inspecting });
+      keyboardEvent();
+    },
+    dispose() {
+      releaseAll();
+      gone.abort();
+      clearInterval(updateTimer);
+      clearInterval(statsTimer);
+      for (const x of [resizeTimer, turnRelayout, scrollTimer]) if (x !== null) clearTimeout(x);
+      conn.close();
+      video.close();
+      ro.disconnect();
+      renderer.dispose();
+      box.remove();
+    },
+    call(name: string, a0: unknown) {
+      const args = a0 as { key?: string; text?: string; name?: string; address?: string; dir?: string } | undefined;
       if (name === "emu.key") {
         if (typeof args?.key !== "string") throw new Error("emu.key requires key");
         return sent({ t: "key", key: args.key, eventType: "keypress" });
@@ -890,14 +969,14 @@ export async function createHost(player: Player) {
         return ctl({ t: "indicatePage", ...needPage(name, args), on });
       }
       if (name === "emu.devtoolsReload") {
-        if (!devtoolsPage) return { ok: false };
-        return inspect(devtoolsPage).then((r) => ({ ok: "opened" in r, ...r }));
+        if (!shared.devtoolsPage) return { ok: false };
+        return inspect(shared.devtoolsPage).then((r) => ({ ok: "opened" in r, ...r }));
       }
       // 断开 DevTools 连接，不然网关代理和 WebView 调试会话一直挂着
       if (name === "emu.devtoolsClose") {
-        devtoolsGen++;
-        devtoolsPage = null;
-        devtools.src = "about:blank";
+        shared.devtoolsGen++;
+        shared.devtoolsPage = null;
+        shared.devtools.src = "about:blank";
         return { ok: true };
       }
       if (name === "emu.navigate") {
@@ -969,7 +1048,7 @@ export async function createHost(player: Player) {
       }
       if (name === "emu.status") {
         return {
-          state, serial, deviceId, kind, caps, device, upgrade, logcat: logcatOn(), nsh: nshOn(), painted, rev, rotation, gateway: gatewayNote, ...stats, avds, phones: phones.current(), mumu: mumu.current(), iosSims: iosSims.current(), mumuAppClosed: mumu.current() !== null && mumuAppClosed, boots: [...boots.values()].map((b) => b.last),
+          state, serial, deviceId, kind, caps, device, upgrade, logcat: logcatOn(), nsh: nshOn(), painted, rev: shared.rev, rotation, gateway: gatewayNote, ...stats, avds, phones: phones.current(), mumu: mumu.current(), iosSims: iosSims.current(), mumuAppClosed: mumu.current() !== null && mumuAppClosed, boots: [...boots.values()].map((b) => b.last),
           env, installs, license, uploads: uploads.list(),
         };
       }
@@ -994,7 +1073,7 @@ export async function createHost(player: Player) {
       // 接着按的 Escape 才到得了页面、关得掉菜单（从父页面 blur iframe 元素就能把焦点从里面拿出来，跨源的也行，2026-11-18 实测）
       if (name === "emu.releaseFocus") {
         const f = document.activeElement;
-        if (f === ime || f === devtools) (f as HTMLElement).blur();
+        if (f === ime || f === shared.devtools) (f as HTMLElement).blur();
         return { ok: true };
       }
       if (name === "emu.uploadsClear") {
@@ -1012,7 +1091,7 @@ export async function createHost(player: Player) {
       }
       if (name === "emu.catalog") {
         const ok = conn.control({ t: "catalog" });
-        return { ok, catalog, rev };
+        return { ok, catalog, rev: shared.rev };
       }
       // 页面确认框里点了确认才调用
       if (name === "emu.createAvd") {
@@ -1057,6 +1136,12 @@ export async function createHost(player: Player) {
         if (typeof hidden !== "boolean") throw new Error("emu.setSidebar requires hidden");
         return { ok: writePref(SIDEBAR_KEY, hidden ? "hidden" : "shown") };
       }
+      if (name === "emu.split") return { on: readPref(SPLIT_KEY) !== "off", closed: (readPref(SPLIT_CLOSED_KEY) ?? "").split("\n").filter(Boolean) };
+      if (name === "emu.setSplit") {
+        const { on, closed } = (a0 ?? {}) as { on?: unknown; closed?: unknown };
+        if (typeof on !== "boolean" || !Array.isArray(closed)) throw new Error("emu.setSplit requires on and closed");
+        return { ok: writePref(SPLIT_KEY, on ? "on" : "off") && writePref(SPLIT_CLOSED_KEY, closed.join("\n")) };
+      }
       throw new Error(`no host function ${name}`);
     },
   };
@@ -1070,5 +1155,6 @@ function idleConnection(): ReturnType<typeof createConnection> {
     sendBinary: () => false,
     request: () => Promise.reject(new Error(t({ en: "Not connected to the gateway", zh: "没有连接网关" }))),
     wake: () => {},
+    close: () => {},
   };
 }

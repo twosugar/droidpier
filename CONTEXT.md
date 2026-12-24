@@ -74,8 +74,9 @@ _Avoid_: launch, startup task
 **Session**:
 The gateway's connection to one device (`EmulatorSession`, also exported as `DeviceSession`): an emulator over gRPC,
 or a phone through a **Phone session**. It carries the screen, input, rotation, clipboard and exit, plus `kind` and
-`caps` (what this device supports). A WebSocket connection is attached to at most one session at a time; the gateway
-works with one device at a time.
+`caps` (what this device supports). A WebSocket connection is attached to at most one session at a time. Most
+connections follow the gateway's current device; each extra device in the page's split view has its own connection,
+fixed to that device (`view` in `hello`). Connections to the same device share one session.
 _Avoid_: connection (that is the page's WebSocket), device
 
 **Phone session**:

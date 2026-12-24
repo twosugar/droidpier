@@ -345,3 +345,23 @@ test("connectIosSim：连上时界面已经横着的 iPhone 从这个朝向接�
   await s2.rotate("right");
   assert.deepEqual([...h.writes, ...h2.writes].map((l) => JSON.parse(l).value), ["pud", "landscape-right"]);
 });
+
+test("video 的 size：都给了尺寸时按最大的缩，有一个要原始尺寸就不缩；没变时不重发", async () => {
+  const h = fakeHelper();
+  const pending = connectIosSim(A, "iPhone 11", deps(h));
+  await new Promise((r) => setImmediate(r));
+  h.push(Buffer.concat([eventPkt({ t: "ready", width: 828, height: 1792 }), videoPkt(1, 828, 1792, [1]), videoPkt(2, 828, 1792, [2])]));
+  const s = await pending;
+  const sizes = () => h.writes.splice(0).map((l) => JSON.parse(l)).filter((m) => m.t === "size");
+  const a = s.video!(() => {}, { width: 300, height: 650 });
+  assert.deepEqual(sizes(), [{ t: "size", width: 300, height: 650 }]);
+  const b = s.video!(() => {}, { width: 200, height: 430 });
+  assert.deepEqual(sizes(), []);
+  const c = s.video!(() => {});
+  assert.deepEqual(sizes(), [{ t: "size", width: 0, height: 0 }]);
+  c();
+  a();
+  assert.deepEqual(sizes(), [{ t: "size", width: 300, height: 650 }, { t: "size", width: 200, height: 430 }]);
+  b();
+  assert.deepEqual(sizes(), []);
+});

@@ -223,7 +223,7 @@ test("parseClientMsg：logcatRead 校验 rid、filter、limit", () => {
   assert.equal(parseClientMsg(JSON.stringify({ t: "logcatRead", rid: 1, filter: { pkg: "a b", level: "E", text: "" }, limit: 5 })), null);
 });
 
-test("GATEWAY_LEVEL 是 12（App 里的 nsh 页面、日志按 tag 过滤）", () => assert.equal(GATEWAY_LEVEL, 12));
+test("GATEWAY_LEVEL 是 13（分屏：hello 的 view）", () => assert.equal(GATEWAY_LEVEL, 13));
 
 test("parseClientMsg：indicatePage 要 socket、id 和布尔的 on，多余字段丢掉", () => {
   assert.deepEqual(parseClientMsg('{"t":"indicatePage","socket":"s","id":"1","on":true,"x":1}'), { t: "indicatePage", socket: "s", id: "1", on: true });
@@ -288,4 +288,11 @@ test("parseClientMsg：hello 可以带界面语言；lang 消息只认 en / zh",
   assert.equal(parseClientMsg('{"t":"hello","version":1,"width":1,"height":1,"lang":"fr"}'), null);
   assert.deepEqual(parseClientMsg('{"t":"lang","lang":"zh","x":1}'), { t: "lang", lang: "zh" });
   assert.equal(parseClientMsg('{"t":"lang","lang":"de"}'), null);
+});
+
+test("parseClientMsg：hello 的 view 可以不带，带了要是非空字符串", () => {
+  const hello = { t: "hello", version: 1, width: 1, height: 1 };
+  assert.deepEqual(parseClientMsg(JSON.stringify({ ...hello, view: "A" })), { ...hello, view: "A" });
+  assert.equal(parseClientMsg(JSON.stringify({ ...hello, view: "" })), null);
+  assert.equal(parseClientMsg(JSON.stringify({ ...hello, view: 1 })), null);
 });

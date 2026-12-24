@@ -1,10 +1,10 @@
 ---
 title: Geräte
 description: Listen Sie Ihre virtuellen Android-Geräte auf, starten und stoppen Sie sie über die Seite und übernehmen Sie einen Emulator, der bereits läuft.
-sourceHash: 52b2e4fabec1
+sourceHash: df03689746ee
 ---
 
-Ein Gerät ist hier ein Android Virtual Device (AVD) auf Ihrem Mac. Die Seite zeigt jeweils ein Gerät. Für ein per USB angeschlossenes Android-Smartphone siehe [Smartphones](/de/docs/guides/phones/).
+Ein Gerät ist hier ein Android Virtual Device (AVD) auf Ihrem Mac. Die Seite zeigt Ihre laufenden Geräte nebeneinander, bis zu vier. Für ein per USB angeschlossenes Android-Smartphone siehe [Smartphones](/de/docs/guides/phones/).
 
 ## Die Geräteliste
 
@@ -19,6 +19,12 @@ Die Liste links zeigt jedes AVD, das `emulator -list-avds` meldet. Für jedes ze
 
 <!-- verify: phase 2 -->
 Auflösung, RAM und Android-Version stammen aus der `config.ini` jedes AVD in `~/.android/avd/<name>.avd/`. Wenn Sie `ANDROID_AVD_HOME` setzen, liest das Gateway stattdessen dieses Verzeichnis. Fehlt ein Feld in `config.ini`, bleibt es leer.
+
+## Mehrere Geräte gleichzeitig
+
+Laufende Emulatoren, Smartphones und iOS-Simulatoren teilen sich den Bildschirm. Klicken Sie auf ein Gerät, um es auszuwählen: Symbolleiste, H5-Konsole und Protokollbereich gelten für das ausgewählte Gerät, und Sie können darin tippen. Mit der Schließen-Schaltfläche darüber blenden Sie ein Gerät aus, mit einem Klick in der Liste wieder ein. Sind bereits vier zu sehen, nimmt es den letzten Platz ein.
+
+Die Schaltfläche „Split view“ in der Symbolleiste wechselt zwischen allen Geräten und nur dem ausgewählten. Die Seite merkt sich Ihre Wahl in diesem Browser. Die geteilte Ansicht braucht ein aktuelles Gateway; mit einem älteren zeigt die Seite ein Gerät.
 
 ## Ein Gerät starten
 

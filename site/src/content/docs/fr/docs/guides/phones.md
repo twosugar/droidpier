@@ -1,10 +1,10 @@
 ---
 title: Téléphones
 description: Utiliser un téléphone Android en USB dans la page - ce qu’il faut, comment passer sur le téléphone et ce qui fonctionne autrement qu’avec un émulateur.
-sourceHash: 9d3199c6c7cf
+sourceHash: 81f640c1c502
 ---
 
-En plus des appareils virtuels Android, la page peut afficher un vrai téléphone Android branché à votre Mac par un câble USB. La page affiche toujours un appareil à la fois : le téléphone ou un émulateur.
+En plus des appareils virtuels Android, la page peut afficher un vrai téléphone Android branché à votre Mac par un câble USB.
 
 ## Ce qu’il vous faut
 

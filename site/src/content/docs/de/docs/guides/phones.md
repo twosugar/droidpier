@@ -1,10 +1,10 @@
 ---
 title: Smartphones
 description: Ein Android-Smartphone per USB in der Seite nutzen - was es dafür braucht, wie Sie zu ihm wechseln und was sich gegenüber einem Emulator anders verhält.
-sourceHash: 9d3199c6c7cf
+sourceHash: 81f640c1c502
 ---
 
-Neben virtuellen Android-Geräten kann die Seite auch ein echtes Android-Smartphone zeigen, das per USB-Kabel an Ihren Mac angeschlossen ist. Die Seite zeigt weiterhin jeweils ein Gerät: das Smartphone oder einen Emulator.
+Neben virtuellen Android-Geräten kann die Seite auch ein echtes Android-Smartphone zeigen, das per USB-Kabel an Ihren Mac angeschlossen ist.
 
 ## Was Sie brauchen
 

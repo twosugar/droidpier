@@ -1,10 +1,10 @@
 ---
 title: 実機
 description: Android 実機を USB 接続してページで使う方法。必要なもの、切り替え方、エミュレーターとの違い。
-sourceHash: 9d3199c6c7cf
+sourceHash: 81f640c1c502
 ---
 
-ページには Android 仮想デバイスのほか、USB ケーブルで Mac につないだ Android 実機も表示できます。ページが一度に表示するデバイスは 1 つで、実機かエミュレーターのどちらかです。
+ページには Android 仮想デバイスのほか、USB ケーブルで Mac につないだ Android 実機も表示できます。
 
 ## 必要なもの
 

@@ -1,10 +1,10 @@
 ---
 title: 设备
 description: 列出 Android 虚拟设备，从页面启动和停止它们，并接管已在运行的模拟器。
-sourceHash: 52b2e4fabec1
+sourceHash: df03689746ee
 ---
 
-这里的设备是指 Mac 上的 Android 虚拟设备（AVD）。页面每次显示一个设备。通过 USB 连接的 Android 手机，请参阅[手机](/zh-cn/docs/guides/phones/)。
+这里的设备是指 Mac 上的 Android 虚拟设备（AVD）。页面会并排显示正在运行的设备，最多四台。通过 USB 连接的 Android 手机，请参阅[手机](/zh-cn/docs/guides/phones/)。
 
 ## 设备列表
 
@@ -19,6 +19,12 @@ sourceHash: 52b2e4fabec1
 
 <!-- verify: phase 2 -->
 分辨率、RAM 和 Android 版本来自 `~/.android/avd/<name>.avd/` 中各 AVD 的 `config.ini`。如果你设置了 `ANDROID_AVD_HOME`，网关会读取该目录。如果 `config.ini` 中某字段缺失，则显示为空白。
+
+## 同时显示多台设备
+
+运行中的模拟器、手机和 iOS 模拟器一起显示在画面区。点一台设备就选中它：工具栏、H5 控制台和日志面板都对选中的这台生效，键盘输入也发给它。点设备上方的关闭按钮可以不显示它，在列表里点它会重新显示；已经显示了四台时，它会占用最后一个位置。
+
+工具栏里的“分屏”按钮在显示所有设备和只显示选中的那台之间切换，选择会记在这个浏览器里。分屏需要较新的网关；网关较旧时页面只显示一台设备。
 
 ## 启动设备
 
