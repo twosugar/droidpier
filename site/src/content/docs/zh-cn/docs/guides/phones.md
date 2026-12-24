@@ -1,10 +1,10 @@
 ---
 title: 手机
 description: 在页面中通过 USB 使用 Android 手机：需要什么、如何切换，以及与模拟器的不同之处。
-sourceHash: 9d3199c6c7cf
+sourceHash: 81f640c1c502
 ---
 
-除了 Android 虚拟设备，页面还可以显示用 USB 线插在 Mac 上的真实 Android 手机。页面仍然每次只显示一个设备：手机或模拟器。
+除了 Android 虚拟设备，页面还可以显示用 USB 线插在 Mac 上的真实 Android 手机。
 
 ## 你需要什么
 

@@ -77,6 +77,8 @@ function openSocket(url: string): WebSocket {
 /** 到网关的 WebSocket 连接：连上先发 hello，断开后每秒重连。 */
 export function createConnection(opts: {
   url: string;
+  /** 固定看这台设备（hello 的 view）；不给就跟着网关的当前设备。 */
+  view?: string;
   /** 遇到还要启动口令的旧网关时让用户运行的升级命令。 */
   installCmd: string;
   /** 页面不是本机地址打开的：连续连不上时按本地网络权限被拒处理。 */
@@ -148,10 +150,13 @@ export function createConnection(opts: {
   request<T extends Reply["t"]>(m: Request & { t: T }, waitMs?: number): Promise<Extract<Reply, { t: T }>>;
   /** 标签页回到前台时调用：后台期间停下的重连马上接着做。 */
   wake(): void;
+  /** 不再用了：断开，不重连，也不再回调。 */
+  close(): void;
 } {
   let ws: WebSocket | null = null;
   let state: ConnState | null = null;
   let stopped = false;
+  let closed = false;
   let everOpened = false;
   // 后台时该重连了就先记下，回到前台再连
   let waitingVisible = false;
@@ -195,7 +200,7 @@ export function createConnection(opts: {
       pendingScreenshot = null;
       const { width, height } = opts.size();
       // 界面语言：GATEWAY_LEVEL ≥ 10 的网关按它发文字，旧网关不看这个字段
-      sock.send(JSON.stringify({ t: "hello", version: PROTOCOL_VERSION, width, height, lang: lang() } satisfies ClientMsg));
+      sock.send(JSON.stringify({ t: "hello", version: PROTOCOL_VERSION, width, height, lang: lang(), ...(opts.view === undefined ? {} : { view: opts.view }) } satisfies ClientMsg));
       opts.onOpen?.();
     };
     sock.onmessage = (e) => {
@@ -286,6 +291,7 @@ export function createConnection(opts: {
     };
     sock.onclose = (e) => {
       if (ws === sock) ws = null;
+      if (closed) return;
       pending.failAll(t({ en: "Disconnected from gateway", zh: "与网关断开" }));
       if (opened) opts.onClose?.();
       if (pendingVersionError) {
@@ -353,6 +359,10 @@ export function createConnection(opts: {
       if (!waitingVisible) return;
       waitingVisible = false;
       reconnect();
+    },
+    close: () => {
+      stopped = closed = true;
+      ws?.close();
     },
   };
 }

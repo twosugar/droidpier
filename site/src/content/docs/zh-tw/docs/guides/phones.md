@@ -1,10 +1,10 @@
 ---
 title: 手機
 description: 在頁面中透過 USB 使用 Android 手機：需要什麼、如何切換到手機，以及和模擬器有哪些不同。
-sourceHash: 9d3199c6c7cf
+sourceHash: 81f640c1c502
 ---
 
-除了 Android 虛擬裝置，頁面也能顯示用 USB 線接到 Mac 上的真實 Android 手機。頁面仍然每次顯示一個裝置：手機或模擬器。
+除了 Android 虛擬裝置，頁面也能顯示用 USB 線接到 Mac 上的真實 Android 手機。
 
 ## 你需要什麼
 

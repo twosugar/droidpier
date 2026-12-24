@@ -3917,3 +3917,87 @@ test("nshApps：网关没配 nsh 时说不支持", async (t) => {
   await until(() => !!reply(c, "nshApps", 66));
   assert.deepEqual(reply(c, "nshApps", 66), { t: "nshApps", rid: 66, apps: [], error: "网关不支持打开 nsh 页面" });
 });
+
+/** 几台 AVD，每台一个会话；用真的 cachedSession 接上 use 和 view。 */
+async function splitSetup(t: import("node:test").TestContext) {
+  const device = (name: string, serial: number) => {
+    const s = new FakeSession();
+    s.avdName = name;
+    s.serial = serial;
+    s.id = `emulator-${serial}`;
+    return s;
+  };
+  const devices: Record<string, FakeSession> = { A: device("A", 5554), B: device("B", 5556) };
+  const get = cachedSession(async (name) => devices[name ?? "A"] ?? null);
+  const { connect, srv } = await setup(t, null, get, { ...fakeAvd({}).ops, use: get.use, view: get.view });
+  const main = await connect();
+  hello(main);
+  await until(() => main.msgs.some((m) => m.t === "ready"));
+  const view = async (name: string) => {
+    const c = await connect();
+    c.ws.send(JSON.stringify({ t: "hello", version: PROTOCOL_VERSION, width: 200, height: 400, view: name }));
+    return c;
+  };
+  return { devices, main, view, connect, srv };
+}
+const readyIds = (c: Client) => c.msgs.filter((m) => m.t === "ready").map((m) => m.deviceId);
+
+test("view 连接固定看自己的设备：别的页面 use 时不跟着换，输入只到自己这台", async (t) => {
+  const { devices, main, view } = await splitSetup(t);
+  const c = await view("B");
+  await until(() => readyIds(c).length === 1);
+  assert.deepEqual(readyIds(c), ["emulator-5556"]);
+  assert.deepEqual(readyIds(main), ["emulator-5554"]);
+  c.ws.send(JSON.stringify({ t: "touch", x: 1, y: 2, down: true }));
+  await until(() => devices.B.touches.length === 1);
+  assert.equal(devices.A.touches.length, 0);
+  const d = await view("A");
+  await until(() => readyIds(d).length === 1);
+  main.ws.send(JSON.stringify({ t: "use", name: "B" }));
+  await until(() => readyIds(main).length === 2);
+  await sleep(60);
+  assert.deepEqual(readyIds(d), ["emulator-5554"]);
+  assert.deepEqual(readyIds(c), ["emulator-5556"]);
+});
+
+test("view 的设备没在运行：先回 no-emulator，不拿当前设备顶上", async (t) => {
+  const { view } = await splitSetup(t);
+  const c = await view("C");
+  await until(() => c.msgs.some((m) => m.t === "status" && m.state === "no-emulator"));
+  await sleep(60);
+  assert.deepEqual(readyIds(c), []);
+});
+
+test("view 的设备关了：只告诉看它的连接，不接到别的设备上", async (t) => {
+  const { devices, main, view } = await splitSetup(t);
+  const c = await view("B");
+  await until(() => readyIds(c).length === 1);
+  const b = devices.B;
+  delete devices.B;
+  b.fireClosed();
+  await until(() => c.msgs.some((m) => m.t === "status" && m.state === "emulator-closed"));
+  await sleep(60);
+  assert.deepEqual(readyIds(c), ["emulator-5556"]);
+  assert.equal(main.msgs.some((m) => m.t === "status"), false);
+});
+
+test("MCP 的当前设备：接上 view 不算，select 了才换过去；选中的那台关了回到当前设备", async (t) => {
+  const { devices, main, view, srv } = await splitSetup(t);
+  const c = await view("B");
+  await until(() => readyIds(c).length === 1);
+  const current = async () => (await srv.mcp.current())?.id;
+  assert.equal(await current(), "emulator-5554");
+  c.ws.send(JSON.stringify({ t: "select" }));
+  await sleep(30);
+  assert.equal(await current(), "emulator-5556");
+  main.ws.send(JSON.stringify({ t: "select" }));
+  await sleep(30);
+  assert.equal(await current(), "emulator-5554");
+  c.ws.send(JSON.stringify({ t: "select" }));
+  await sleep(30);
+  const b = devices.B;
+  delete devices.B;
+  b.fireClosed();
+  await sleep(30);
+  assert.equal(await current(), "emulator-5554");
+});

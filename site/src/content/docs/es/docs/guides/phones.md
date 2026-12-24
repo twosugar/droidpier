@@ -1,10 +1,10 @@
 ---
 title: Teléfonos
 description: Usa un teléfono Android por USB en la página - qué necesita, cómo cambiar a él y qué funciona de forma distinta a un emulador.
-sourceHash: 9d3199c6c7cf
+sourceHash: 81f640c1c502
 ---
 
-Además de los dispositivos virtuales Android, la página puede mostrar un teléfono Android real conectado a tu Mac con un cable USB. La página sigue mostrando un dispositivo a la vez: el teléfono o un emulador.
+Además de los dispositivos virtuales Android, la página puede mostrar un teléfono Android real conectado a tu Mac con un cable USB.
 
 ## Qué necesitas
 

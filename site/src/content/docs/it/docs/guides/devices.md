@@ -1,10 +1,10 @@
 ---
 title: Dispositivi
 description: Elenca i tuoi dispositivi virtuali Android, avviali e arrestali dalla pagina, e prendi il controllo di un emulatore già in esecuzione.
-sourceHash: 52b2e4fabec1
+sourceHash: df03689746ee
 ---
 
-Qui un dispositivo è un Android Virtual Device (AVD) sul tuo Mac. La pagina mostra un dispositivo alla volta. Per un telefono Android collegato via USB, vedi [Telefoni](/it/docs/guides/phones/).
+Qui un dispositivo è un Android Virtual Device (AVD) sul tuo Mac. La pagina mostra i dispositivi in esecuzione affiancati, fino a quattro. Per un telefono Android collegato via USB, vedi [Telefoni](/it/docs/guides/phones/).
 
 ## L’elenco dei dispositivi
 
@@ -19,6 +19,12 @@ L’elenco a sinistra mostra ogni AVD riportato da `emulator -list-avds`. Per ci
 
 <!-- verify: phase 2 -->
 Risoluzione, RAM e versione di Android provengono dal `config.ini` di ogni AVD in `~/.android/avd/<name>.avd/`. Se imposti `ANDROID_AVD_HOME`, il gateway legge invece quella directory. Se un campo manca in `config.ini`, viene lasciato vuoto.
+
+## Più dispositivi insieme
+
+Emulatori, telefoni e simulatori iOS in esecuzione condividono lo schermo. Fai clic su un dispositivo per selezionarlo: la barra degli strumenti, la console H5 e il pannello dei log agiscono su quello selezionato, e puoi digitarci dentro. Nascondi un dispositivo con il pulsante di chiusura sopra di esso e fai clic su di esso nell’elenco per mostrarlo di nuovo. Se ce ne sono già quattro sullo schermo, prende l’ultimo posto.
+
+Il pulsante Split view nella barra degli strumenti passa da tutti i dispositivi al solo dispositivo selezionato. La pagina ricorda la scelta in questo browser. La vista divisa richiede un gateway aggiornato; con uno più vecchio la pagina mostra un solo dispositivo.
 
 ## Avviare un dispositivo
 

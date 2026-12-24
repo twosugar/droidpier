@@ -1,10 +1,10 @@
 ---
 title: Appareils
 description: Listez vos appareils virtuels Android, démarrez-les et arrêtez-les depuis la page, et prenez la main sur un émulateur déjà en cours d’exécution.
-sourceHash: 52b2e4fabec1
+sourceHash: df03689746ee
 ---
 
-Ici, un appareil est un Android Virtual Device (AVD) sur votre Mac. La page affiche un appareil à la fois. Pour un téléphone Android branché en USB, voir [Téléphones](/fr/docs/guides/phones/).
+Ici, un appareil est un Android Virtual Device (AVD) sur votre Mac. La page affiche vos appareils en cours d’exécution côte à côte, jusqu’à quatre. Pour un téléphone Android branché en USB, voir [Téléphones](/fr/docs/guides/phones/).
 
 ## La liste des appareils
 
@@ -19,6 +19,12 @@ La liste à gauche affiche chaque AVD signalé par `emulator -list-avds`. Pour c
 
 <!-- verify: phase 2 -->
 La résolution, la RAM et la version d’Android proviennent du `config.ini` de chaque AVD dans `~/.android/avd/<name>.avd/`. Si vous définissez `ANDROID_AVD_HOME`, la passerelle lit ce répertoire à la place. Si un champ manque dans `config.ini`, il reste vide.
+
+## Plusieurs appareils à la fois
+
+Les émulateurs, téléphones et simulateurs iOS en cours d’exécution se partagent l’écran. Cliquez sur un appareil pour le sélectionner : la barre d’outils, la console H5 et le panneau de journaux agissent sur l’appareil sélectionné, et vous pouvez y saisir du texte. Masquez un appareil avec le bouton de fermeture situé au-dessus, et cliquez dessus dans la liste pour l’afficher à nouveau. Si quatre appareils sont déjà affichés, il prend la dernière place.
+
+Le bouton Split view de la barre d’outils bascule entre tous les appareils et seulement celui qui est sélectionné. La page retient votre choix dans ce navigateur. La vue partagée demande une passerelle à jour ; avec une version plus ancienne, la page affiche un seul appareil.
 
 ## Démarrer un appareil
 

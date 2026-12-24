@@ -265,7 +265,8 @@ const unsupported = () => Promise.reject(new TextError({ en: "The iOS Simulator 
 
 export async function connectIosSim(udid: string, name: string, deps: IosSimDeps): Promise<DeviceSession> {
   const log = deps.log ?? ((s: string) => console.log(s));
-  const subs = new Set<(p: VideoPacket) => void>();
+  // 订阅者 → 它要的画面大小（null 是原始尺寸）
+  const subs = new Map<(p: VideoPacket) => void, { width: number; height: number } | null>();
   const closedCbs: Array<() => void> = [];
   const rotationCbs: Array<(r: Rotation) => void> = [];
   let lastConfig: VideoPacket | null = null;
@@ -295,6 +296,19 @@ export async function connectIosSim(udid: string, name: string, deps: IosSimDeps
     }
   };
 
+  // 分屏时几台一起编码，按格子的大小缩小了再编（1206x2622 每帧约 10 ms，736x1598 约 4 ms，2026-12-23 M4 实测）。
+  // 有一个订阅者要原始尺寸就不缩；0 是不缩
+  let sentSize = "0x0";
+  const syncSize = () => {
+    if (subs.size === 0) return;
+    const want = [...subs.values()];
+    const max = (k: "width" | "height") => (want.some((s) => s === null) ? 0 : Math.max(...want.map((s) => Math.round(s![k]))));
+    const [width, height] = [max("width"), max("height")];
+    if (`${width}x${height}` === sentSize) return;
+    sentSize = `${width}x${height}`;
+    cmd({ t: "size", width, height });
+  };
+
   const session: DeviceSession = {
     // 画面和真机走同一条 H.264 通路；旧页面只认 emulator / phone 两种（host 收到别的会关掉视频解码器）
     kind: "phone",
@@ -306,10 +320,14 @@ export async function connectIosSim(udid: string, name: string, deps: IosSimDeps
     device: { width: 0, height: 0 },
     rotation: 0,
     frames: () => () => {},
-    video(onPacket) {
-      subs.add(onPacket);
+    video(onPacket, size) {
+      subs.set(onPacket, size ?? null);
+      syncSize();
       if (lastConfig) onPacket(lastConfig);
-      return () => void subs.delete(onPacket);
+      return () => {
+        subs.delete(onPacket);
+        syncSize();
+      };
     },
     requestKeyFrame: () => cmd({ t: "keyframe" }),
     // 页面给的是竖屏面板像素，就是帧缓冲像素（device 取自帧缓冲尺寸），小程序直接用
@@ -354,7 +372,7 @@ export async function connectIosSim(udid: string, name: string, deps: IosSimDeps
   helper.onData(createHelperParser({
     video(p) {
       if (p.config) lastConfig = p;
-      for (const cb of subs) cb(p);
+      for (const cb of subs.keys()) cb(p);
       if (p.key && firstKey) firstKey();
     },
     event(e) {

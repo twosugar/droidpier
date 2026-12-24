@@ -34,7 +34,7 @@ scrcpy 看画面、`chrome://inspect` 调 WebView、Android Studio 或终端看 
   - 无线调试配对（`adb pair`）、Wi-Fi 连接。已经用 `adb connect` 连上的无线设备，因为和 USB 设备在 adb 里没区别，顺带支持；
   - 声音转发；
   - 多点触控（双指缩放）；
-  - 同时操作多台设备。保持原设计「一次只连一台」，只是这台可以是真机；
+  - ~~同时操作多台设备~~：2026-12-24 加入分屏，见原设计第 3 节；
   - Android Studio 的文件浏览器、布局检查器、录屏、App Inspection；
   - Intel Mac、Windows（沿用原设计：平台相关的东西集中在 `platform.ts`）。
 - **反目标（功能能用也算失败）**：
