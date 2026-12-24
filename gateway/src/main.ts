@@ -26,6 +26,7 @@ import { turnOffAutoPrivateDns } from "./private-dns.ts";
 import { checkProxy, clearProxy } from "./proxy-check.ts";
 import { createPhones } from "./phones.ts";
 import { installIosApp } from "./ios-app.ts";
+import type { DeviceScreen } from "../../shared/protocol.ts";
 import { connectIosSim, createHelperSpawner, run, createIosSims, hasHomeButton, helperSourcePath, nativeAssetPath, readScreens, simctl, simctlDeviceOps } from "./ios-sim.ts";
 import { createIosInspector, legacyProtocolVersion, type IosInspector } from "./ios-inspector.ts";
 import { execFile } from "node:child_process";
@@ -295,13 +296,25 @@ const phoneDeps = (id: string): PhoneDeps => ({
   log: note,
 });
 
+// 机型的屏幕数据不会变，读一次要跑 simctl（约半秒），每次连接都读会拖慢连接；没读到的下次再读
+const screensByType = new Map<string, Promise<DeviceScreen[]>>();
+const screensOf = (deviceType: string) => {
+  let p = screensByType.get(deviceType);
+  if (!p) {
+    p = readScreens(deviceType);
+    screensByType.set(deviceType, p);
+    p.catch(() => screensByType.delete(deviceType));
+  }
+  return p;
+};
+
 async function discover(avdName?: string): Promise<EmulatorSession | null> {
   // iOS 模拟器：use 带来的是 UDID；连不上时原因抛给 use
   if (avdName && iosSims.booted(avdName)) {
     const name = iosSims.list()?.find((x) => x.udid === avdName)?.name ?? avdName;
     const deviceType = iosSims.deviceType(avdName);
     // 只影响页面上机身的圆角，读不到照样连
-    const screens = deviceType === undefined ? [] : await readScreens(deviceType).catch((e: Error) => {
+    const screens = deviceType === undefined ? [] : await screensOf(deviceType).catch((e: Error) => {
       note(`读不到 ${name} 的屏幕圆角：${e.message}`);
       return [];
     });
