@@ -175,3 +175,18 @@ test("headersFor：按 Cloudflare Pages 语义，/app/ 的 ! 先删站点 CSP �
   }
   assert.equal(headersFor(rules, "/application/")["content-security-policy"], "default-src 'self'");
 });
+
+test("checkPages：_headers 给 /app/ 下名字不带哈希的文件长期缓存时报出来", async (t) => {
+  const f = await fixture(t);
+  await buildPages(f);
+  const headers = join(f.out, "_headers");
+  const base = await readFile(headers, "utf8");
+  await writeFile(headers, `${base}/app/*\n  Cache-Control: public, max-age=31536000, immutable\n`);
+  const problems = (await checkPages(f.out, f.origin)).join("\n");
+  assert.match(problems, /\/app\/index\.html 长期缓存/);
+  assert.match(problems, /\/app\/ 长期缓存/);
+  assert.match(problems, /\/app\/nsh\.wasm 长期缓存/);
+  const fresh = "  ! Cache-Control\n  Cache-Control: public, max-age=0, must-revalidate\n";
+  await writeFile(headers, `${base}/app/*\n  Cache-Control: public, max-age=31536000, immutable\n/app/\n${fresh}/app/index.html\n${fresh}/app/nsh.wasm\n${fresh}/app/browser.x/host.js\n${fresh}`);
+  assert.deepEqual(await checkPages(f.out, f.origin), []);
+});

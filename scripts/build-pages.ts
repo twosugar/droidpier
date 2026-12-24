@@ -7,7 +7,7 @@ import { scrubDir } from "./scrub-paths.ts";
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { headersFor, parseHeaders } from "./serve-pages.ts";
 import { readManifest, UPDATE_PUBLIC_KEY } from "../gateway/src/updater.ts";
@@ -72,6 +72,9 @@ export async function buildPages(p: PagesInput): Promise<void> {
     await writeFile(f, replaceOrigin(await readFile(f, "utf8"), p.origin));
   }
 }
+
+/** 路径里有一段带 10 位十六进制的内容哈希（nsh 打包出来的文件名、目录名）。 */
+const HASHED_NAME = /[./][0-9a-f]{10}(?=[./]|$)/;
 
 type Directives = Map<string, string[]>;
 const parseCsp = (csp: string): Directives =>
@@ -151,6 +154,14 @@ export async function checkPages(out: string, origin: string, publicKey = UPDATE
     const rules = parseHeaders(await readFile(join(out, "_headers"), "utf8"));
     for (const path of ["/app/", "/app/index.html"]) {
       for (const p of appCspProblems(headersFor(rules, path)["content-security-policy"] ?? "")) problems.push(`_headers 里 ${path} 的 CSP ${p}`);
+    }
+    // 长期缓存只能给名字带内容哈希的文件：不带哈希的一旦被浏览器缓存一年，发了新版用户也拿不到
+    for await (const f of walk(join(out, "app"))) {
+      const path = `/${relative(out, f).split(sep).join("/")}`;
+      if (HASHED_NAME.test(path)) continue;
+      for (const p of path.endsWith("/index.html") ? [path, path.slice(0, -"index.html".length)] : [path]) {
+        if (/immutable|max-age=[1-9]/.test(headersFor(rules, p)["cache-control"] ?? "")) problems.push(`_headers 让 ${p} 长期缓存，但它的名字不带内容哈希`);
+      }
     }
   }
   return problems;
