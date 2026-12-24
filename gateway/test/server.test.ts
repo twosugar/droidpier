@@ -4001,3 +4001,21 @@ test("MCP 的当前设备：接上 view 不算，select 了才换过去；选中
   await sleep(30);
   assert.equal(await current(), "emulator-5554");
 });
+
+test("onPages：第一个页面连上时报 true，最后一个走了才报 false", async (t) => {
+  const seen: boolean[] = [];
+  const { connect } = await setup(t, new FakeSession(), undefined, undefined, undefined, undefined, { onPages: (on) => seen.push(on) });
+  const a = await connect();
+  assert.deepEqual(seen, []);
+  hello(a);
+  await until(() => seen.length === 1);
+  const b = await connect();
+  hello(b);
+  await until(() => b.gateway.length === 1);
+  a.ws.close();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(seen, [true]);
+  b.ws.close();
+  await until(() => seen.length === 2);
+  assert.deepEqual(seen, [true, false]);
+});

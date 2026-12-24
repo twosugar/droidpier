@@ -261,6 +261,8 @@ export async function startServer(opts: {
   ios?: { inspector(udid: string): { inspector: IosInspector; version: string | null; ios: string } | null; webInspectorDir: string; hostShim: string };
   /** iOS 模拟器（gateway/src/ios-sim.ts）：list() 为 null 表示没装 Xcode，不发列表；booted 认 use 里的 UDID。 */
   iosSims?: { list(): IosSimInfo[] | null; onChange(cb: (list: IosSimInfo[]) => void): void; open(udid: string): Promise<void>; close(udid: string): Promise<void>; booted(udid: string): boolean; catalog?(): Promise<IosCatalog>; create?(name: string, deviceType: string, runtime: string): Promise<string> };
+  /** 第一个页面连上（true）、最后一个页面走了（false）时调用。 */
+  onPages?: (connected: boolean) => void;
   debug?: DebugDeps;
   setup?: SetupOps;
   /** WebView 调试 socket → 本机转发端口；不传时用当前设备的 debug.webviews，都没有时 /devtools/ 连接一律 4404。 */
@@ -643,6 +645,14 @@ export async function startServer(opts: {
   // 跟着当前设备走的页面：不算分屏里固定看一台的
   const following = () => live().filter((c) => !c.view);
   const idle = (c: Conn) => !c.session && !c.view;
+  // 有没有页面连着：没有时不用一直读设备列表（opts.onPages）
+  let hasPages = false;
+  const pagesChanged = () => {
+    const now = [...conns].some((c) => c.helloSeen);
+    if (now === hasPages) return;
+    hasPages = now;
+    opts.onPages?.(now);
+  };
   const broadcast = (m: Localizable<ServerMsg>, only: (c: Conn) => boolean = () => true) => {
     for (const c of live()) if (only(c)) send(c.ws, m);
   };
@@ -1601,6 +1611,7 @@ export async function startServer(opts: {
           return;
         }
         conn.helloSeen = true;
+        pagesChanged();
         langOf.set(ws, m.lang ?? "zh");
         size = { width: m.width, height: m.height };
         send(ws, { t: "gateway", level: GATEWAY_LEVEL, version: opts.version ?? "", service: opts.service === true, autoUpdate: opts.update?.autoUpdate === true });
@@ -2057,6 +2068,7 @@ export async function startServer(opts: {
       logSub?.close();
       logSub = undefined;
       conns.delete(conn);
+      pagesChanged();
       conn.view?.release?.();
       clearTimeout(relocateTimer);
       for (const [t, c] of ticketOwners) if (c === conn) ticketOwners.delete(t);

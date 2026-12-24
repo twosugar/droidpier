@@ -272,7 +272,8 @@ const iosInspectorFor = (udid: string) => {
   }
   return e;
 };
-iosSims.start();
+// 有页面连着才定时读列表（startServer 的 onPages）：每次读要跑 simctl，没人看时不用一直跑。先读一次，第一个页面连上时就有列表
+void iosSims.refresh();
 const spawnSimHelper = createHelperSpawner({ source: helperSourcePath(STANDALONE), cacheDir: iosHelperCacheDir(), log: note });
 
 /** 真机会话用到的 adb 操作，按设备 id 绑定。 */
@@ -369,6 +370,7 @@ srv = await startServer({
   phones,
   mumu,
   iosSims,
+  onPages: (connected) => (connected ? iosSims.start() : iosSims.stop()),
   ios: { inspector: iosInspectorFor, webInspectorDir: WEB_INSPECTOR_DIR, hostShim: nativeAssetPath(STANDALONE, "webinspector-host.js") },
   logcat,
   apps,
