@@ -22,7 +22,6 @@ import { canPick, currentPhoneOf, phoneDetail, phoneLabel, phoneStatus, showPhon
 import { h5PollMs } from "./h5-poll";
 import { shouldCloseConsole, type ConsoleEvent } from "./console-gone";
 import { activePage, foregroundPkg, h5KeyShown, pickPage, visiblePkg, visibleTitle } from "./h5-pages";
-import { AUTO_START, autoOpen } from "./console-auto";
 import { addressEdit, addressShown, addressSubmit, type AddressDraft } from "./address-field";
 import { emulatorButtonShown, missingEmulatorItems, setupCardShown, setupNeeded } from "./setup-card";
 import { deviceLive } from "./avd-delete";
@@ -1803,9 +1802,16 @@ function App() {
     inspected.set(null);
     host.call("emu.devtoolsClose", {});
   };
-  // 被审查的页面没了（返回退出 H5、App 退出、设备换了或重启）：和点关闭按钮一样收起控制台，再提示一句
-  const closeIfGone = (ev: ConsoleEvent) => {
+  // 被审查的页面没了（返回退出 H5、App 退出、设备换了或重启）：和点关闭按钮一样收起控制台，再提示一句。
+  // next：前台已经是另一个 H5 页面（转屏后 Activity 重建、页面 id 换了时就是这样），控制台留着，自己换成审查它
+  const closeIfGone = (ev: ConsoleEvent, next = false) => {
     if (!shouldCloseConsole(inspected(), ev)) return;
+    if (next) {
+      // 和 closeDevtools 顺序相反：清掉后控制台马上去审查新页面，关要是排在它后面，会把刚打开的关掉
+      host.call("emu.devtoolsClose", {});
+      inspected.set(null);
+      return;
+    }
     closeDevtools();
     h5Open.set(false);
     showNotice({ text: t({ en: "The H5 page closed, so H5 debugging was closed", zh: "H5 页面已关闭，H5 调试已收起" }) });
@@ -1869,9 +1875,9 @@ function App() {
         if (dev !== device()) return;
         if (r.error) return failed(r.adbStuck ? { text: r.error, error: true, adbStuck: true } : { text: t({ en: `Couldn't read the H5 list: ${r.error}`, zh: `读取 H5 列表失败：${r.error}` }), error: true });
         okStreak++;
-        // 先收起已经没了的页面的控制台，再换列表：新列表里的前台页面才能把控制台自动打开（转屏后 Activity 重建、页面 id 换了时就是这样）
-        closeIfGone({ kind: "list", keys: r.list.map(pageKey) });
+        // 先换列表，再处理没了的页面：控制台留着时要从新列表里挑页面
         pages.set(r.list);
+        closeIfGone({ kind: "list", keys: r.list.map(pageKey) }, activePage(r.list) !== undefined);
         listError.set(null);
         // adb 又能用了（自动重连好了，或者自己恢复了）：提示条跟着收起
         if (listAdbStuck()) adbStuck.set(false);
@@ -2274,23 +2280,10 @@ function App() {
     return bootText(a);
   };
   const toggleH5 = () => {
-    if (h5Open()) {
-      closeDevtools();
-      // 用户手动关的：这个 App 的页面不再自动打开，直到出现别的 App 的 H5 页面
-      autoState = autoOpen(autoState, { kind: "closed", pkg: livePage()?.pkg ?? null }).state;
-    }
+    if (h5Open()) closeDevtools();
     h5Open.set(!h5Open());
     if (h5Open()) sideTab.set("h5");
   };
-  // 前台出现 H5 页面时自动打开控制台，每次出现一次（ui/console-auto.ts）
-  let autoState = AUTO_START;
-  const livePage = () => (shownIsLive() ? activePage(pages() ?? []) : undefined);
-  effect(() => {
-    const p = livePage();
-    const r = autoOpen(autoState, { kind: "active", key: p ? pageKey(p) : null, pkg: p?.pkg ?? null });
-    autoState = r.state;
-    if (r.open && !h5Open()) h5Open.set(true);
-  });
   const statusText = () => {
     const s = state();
     // 真机帧没有时间戳（手机时钟和电脑不同），只显示帧率
