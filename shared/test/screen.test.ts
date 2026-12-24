@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deviceFrame, fitSize, frameLatencyMs } from "../screen.ts";
+import { deviceFrame, fitSize, frameLatencyMs, screenCorners } from "../screen.ts";
 
 const dev = { width: 1080, height: 2340 };
 
@@ -97,4 +97,15 @@ test("deviceFrame：zoom 缩放屏幕区，边框宽度不变，屏幕区还是�
   const small = deviceFrame(box, dev, 0, 11, 0.5);
   assert.equal(small.height - 22, Math.round((fit.height - 22) * 0.5));
   assert.deepEqual(deviceFrame(box, dev, 0, 11, 1), fit);
+});
+
+test("screenCorners：按画面大小缩放，跟着设备转；没报圆角时是 null", () => {
+  // 折叠机合上时左右两边的圆角不一样
+  const duo = { width: 1398, height: 2034, corners: [24, 177, 177, 24] as [number, number, number, number] };
+  assert.deepEqual(screenCorners(duo, 0, 699), [12, 88.5, 88.5, 12]);
+  // 顺时针转 90 度：原来的左边转到上面
+  assert.deepEqual(screenCorners(duo, 90, 1017), [12, 12, 88.5, 88.5]);
+  assert.deepEqual(screenCorners(duo, 180, 699), [88.5, 12, 12, 88.5]);
+  assert.deepEqual(screenCorners(duo, 270, 1017), [88.5, 88.5, 12, 12]);
+  assert.equal(screenCorners(dev, 0, 300), null);
 });

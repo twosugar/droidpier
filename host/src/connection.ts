@@ -16,6 +16,7 @@ import {
   type InstallProgress,
   type Licence,
   type DeviceCaps,
+  type DeviceScreen,
   type FrameHeader,
   type IosSimInfo,
   type MumuInfo,
@@ -92,7 +93,7 @@ export function createConnection(opts: {
   size: () => { width: number; height: number };
   onState: (s: ConnState) => void;
   /** extra 是新网关才带的字段：deviceId（adb 设备名）、kind、caps；旧网关为空。 */
-  onReady: (device: { width: number; height: number }, serial: number, extra: { deviceId?: string; kind?: "emulator" | "phone"; caps?: DeviceCaps }) => void;
+  onReady: (device: DeviceScreen, serial: number, extra: { deviceId?: string; kind?: "emulator" | "phone"; caps?: DeviceCaps }) => void;
   onOrientation: (rotation: Rotation) => void;
   onFrame: (h: FrameHeader, pixels: Uint8Array) => void;
   /** 真机的 H.264 包（BIN_VIDEO）。 */

@@ -26,7 +26,7 @@ import { turnOffAutoPrivateDns } from "./private-dns.ts";
 import { checkProxy, clearProxy } from "./proxy-check.ts";
 import { createPhones } from "./phones.ts";
 import { installIosApp } from "./ios-app.ts";
-import { connectIosSim, createHelperSpawner, run, createIosSims, hasHomeButton, helperSourcePath, nativeAssetPath, simctl, simctlDeviceOps } from "./ios-sim.ts";
+import { connectIosSim, createHelperSpawner, run, createIosSims, hasHomeButton, helperSourcePath, nativeAssetPath, readScreens, simctl, simctlDeviceOps } from "./ios-sim.ts";
 import { createIosInspector, legacyProtocolVersion, type IosInspector } from "./ios-inspector.ts";
 import { execFile } from "node:child_process";
 import { createMumu, MUMU_APP, MUMU_TOOL, mumuInstalled, probePort } from "./mumu.ts";
@@ -299,7 +299,13 @@ async function discover(avdName?: string): Promise<EmulatorSession | null> {
   // iOS 模拟器：use 带来的是 UDID；连不上时原因抛给 use
   if (avdName && iosSims.booted(avdName)) {
     const name = iosSims.list()?.find((x) => x.udid === avdName)?.name ?? avdName;
-    const s = await connectIosSim(avdName, name, { spawnHelper: spawnSimHelper, ...simctlDeviceOps(avdName), homeButton: hasHomeButton(iosSims.deviceType(avdName)), log: note });
+    const deviceType = iosSims.deviceType(avdName);
+    // 只影响页面上机身的圆角，读不到照样连
+    const screens = deviceType === undefined ? [] : await readScreens(deviceType).catch((e: Error) => {
+      note(`读不到 ${name} 的屏幕圆角：${e.message}`);
+      return [];
+    });
+    const s = await connectIosSim(avdName, name, { spawnHelper: spawnSimHelper, ...simctlDeviceOps(avdName), homeButton: hasHomeButton(deviceType), screens, log: note });
     keep(s);
     note(`已连接 iOS 模拟器 ${name}（${s.device.width}x${s.device.height}）`);
     s.onClosed(() => note(`iOS 模拟器 ${name} 已断开`));
