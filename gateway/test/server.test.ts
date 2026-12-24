@@ -12,7 +12,7 @@ import { cachedSession } from "../src/session-cache.ts";
 import type { EmulatorSession } from "../src/emulator.ts";
 import { GATEWAY_LEVEL } from "../../shared/protocol.ts";
 import type { LogFilter, LogLine } from "../../shared/logcat.ts";
-import { BIN_SCREENSHOT, binKind, CLOSE_BAD_TOKEN, CLOSE_NO_HELLO, CLOSE_ORIGIN, CLOSE_VERSION, decodeFrameHeader, PROTOCOL_VERSION, type FrameHeader } from "../../shared/protocol.ts";
+import { BIN_SCREENSHOT, binKind, CLOSE_BAD_TOKEN, CLOSE_NO_HELLO, CLOSE_ORIGIN, CLOSE_VERSION, decodeFrameHeader, encodeFrameHeader, FRAME_HEADER_BYTES, PROTOCOL_VERSION, type FrameHeader } from "../../shared/protocol.ts";
 import { allowedOrigins } from "../src/auth.ts";
 import { lsofSockets, type Snapshot } from "../src/peer.ts";
 import { randomBytes } from "node:crypto";
@@ -24,7 +24,14 @@ import { ADB_UNRESPONSIVE, ADB_UNRESPONSIVE_MSG } from "../../shared/protocol.ts
 import type { Msg } from "../../shared/i18n.ts";
 import { renameAvd } from "../src/avd.ts";
 
-type Sub = { size: { width: number; height: number }; onFrame: (h: FrameHeader, d: Buffer) => void; active: boolean };
+type Sub = { size: { width: number; height: number }; onFrame: (h: FrameHeader, msg: Buffer) => void; active: boolean };
+/** 会话给网关的一帧：发给页面的整条消息（帧头 + 像素）。 */
+const frameMsg = (h: FrameHeader, pixels: Buffer) => Buffer.concat([encodeFrameHeader(h), pixels]);
+/** 一帧 1080x2340（约 10 MB）：页面不收时能把连接堵住。 */
+const bigFrame = (seq: number): [FrameHeader, Buffer] => {
+  const h = { seq, width: 1080, height: 2340, tsMs: 0 };
+  return [h, frameMsg(h, Buffer.alloc(1080 * 2340 * 4))];
+};
 
 const EMU_CAPS = { rotate: true, reboot: true, stop: true, clipboard: true, input: true, scroll: false };
 
@@ -55,7 +62,8 @@ class FakeSession implements EmulatorSession {
   push(seq: number) {
     for (const s of this.subs) {
       if (!s.active) continue;
-      s.onFrame({ seq, width: s.size.width, height: s.size.height, tsMs: Date.now() % 2 ** 32 }, Buffer.alloc(16, seq & 0xff));
+      const h = { seq, width: s.size.width, height: s.size.height, tsMs: Date.now() % 2 ** 32 };
+      s.onFrame(h, frameMsg(h, Buffer.alloc(16, seq & 0xff)));
     }
   }
   screenshotData: Buffer = Buffer.from([0x89, 0x50, 0x4e, 0x47]); // 伪 PNG 头
@@ -282,6 +290,17 @@ test("客户端不读时连推 100 帧，服务端发出的帧数不超过 3，�
   assert.ok(c.frames.length <= 3, `收到 ${c.frames.length} 帧`);
   assert.equal(c.frames.at(-1)!.seq, 99);
   assert.deepEqual([c.frames[0].width, c.frames[0].height], [540, 1170]);
+});
+
+test("会话给的画面消息原样发给页面：帧头后面是像素", async (t) => {
+  const { connect, session } = await setup(t);
+  const c = await connect();
+  hello(c);
+  await until(() => session!.subs.length === 1);
+  session!.push(7);
+  await until(() => c.frames.length === 1);
+  assert.equal(c.frames[0].seq, 7);
+  assert.deepEqual([...new Uint8Array(c.binMsgs[0], FRAME_HEADER_BYTES)], new Array(16).fill(7));
 });
 
 test("非法 JSON 不断开连接，之后发 touch 仍能到达假会话", async (t) => {
@@ -3538,7 +3557,7 @@ test("页面收得慢时切换设备：上一台还排着没发的帧不会跟�
   await until(() => order.length === 1 && emu.subs.length > 0);
   // 页面停着不收：第一帧（10 MB）堵在路上，第二帧排队
   c.ws.pause();
-  for (const seq of [1, 2]) for (const s of emu.subs) s.onFrame({ seq, width: 1080, height: 2340, tsMs: 0 }, Buffer.alloc(1080 * 2340 * 4));
+  for (const seq of [1, 2]) for (const s of emu.subs) s.onFrame(...bigFrame(seq));
   c.ws.send(JSON.stringify({ t: "use", name: phone.id }));
   await sleep(50);
   c.ws.resume();
@@ -3559,13 +3578,14 @@ test("页面收得慢时转屏：转之前还排着没发的帧不会跟在新�
   await until(() => order.length === 1 && session!.subs.length === 1);
   // 页面停着不收：第一帧（10 MB）堵在路上，第二帧排队
   c.ws.pause();
-  for (const seq of [1, 2]) session!.subs[0].onFrame({ seq, width: 1080, height: 2340, tsMs: 0 }, Buffer.alloc(1080 * 2340 * 4));
+  for (const seq of [1, 2]) session!.subs[0].onFrame(...bigFrame(seq));
   session!.fireRotation(90);
   await until(() => session!.subs.length === 2);
   c.ws.resume();
   await until(() => order.includes("rotation 90"));
   await sleep(100);
-  session!.subs[1].onFrame({ seq: 3, width: 2340, height: 1080, tsMs: 0 }, Buffer.alloc(16));
+  const h3 = { seq: 3, width: 2340, height: 1080, tsMs: 0 };
+  session!.subs[1].onFrame(h3, frameMsg(h3, Buffer.alloc(16)));
   await until(() => order.includes("frame 3"));
   assert.deepEqual(order, ["rotation 0", "frame 1", "rotation 90", "frame 3"]);
 });

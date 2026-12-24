@@ -41,7 +41,7 @@ import {
   CLOSE_ORIGIN,
   CLOSE_VERSION,
   compatibility,
-  encodeFrameHeader,
+  FRAME_HEADER_BYTES,
   GATEWAY_LEVEL,
   parseClientMsg,
   PROTOCOL_VERSION,
@@ -80,7 +80,7 @@ const MIME: Record<string, string> = {
   ".svg": "image/svg+xml",
 };
 
-type Frame = { h: FrameHeader; data: Buffer };
+type Frame = { h: FrameHeader; msg: Buffer };
 type Conn = {
   ws: WebSocket;
   helloSeen: boolean;
@@ -1057,8 +1057,8 @@ export async function startServer(opts: {
       if (!f) return;
       sending = true;
       conn.stats.sent++;
-      conn.stats.bytes += f.data.length;
-      ws.send(Buffer.concat([encodeFrameHeader(f.h), f.data]), () => {
+      conn.stats.bytes += f.msg.length - FRAME_HEADER_BYTES;
+      ws.send(f.msg, () => {
         sending = false;
         pump();
       });
@@ -1089,11 +1089,11 @@ export async function startServer(opts: {
       const dev = conn.session!.rotation % 180 ? { width: dh, height: dw } : { width: dw, height: dh };
       const clamp = (v: number, max: number) => Math.min(max, Math.max(1, Math.round(v)));
       const want = { width: clamp(size.width, dev.width), height: clamp(size.height, dev.height) };
-      unsubscribe = conn.session!.frames(want, (h, data) => {
+      unsubscribe = conn.session!.frames(want, (h, msg) => {
         conn.stats.recv++;
         conn.stats.lagMs += (((Date.now() - h.tsMs) % 2 ** 32) + 2 ** 32) % 2 ** 32;
         const before = slot.dropped;
-        slot.put({ h, data });
+        slot.put({ h, msg });
         conn.stats.dropped += slot.dropped - before;
         pump();
       });
