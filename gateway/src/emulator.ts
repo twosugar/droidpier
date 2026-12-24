@@ -23,6 +23,7 @@ export interface EmulatorSession {
   /**
    * 只有真机、iOS 模拟器有：订阅视频包，新订阅者先收到最近一个配置包；返回取消函数。
    * size：这个订阅者只显示这么大（像素），所有订阅者都给了时 iOS 模拟器按最大的那个缩小了再编码；不给就要原始尺寸。
+   * 没有订阅者时 iOS 模拟器不编码。
    */
   video?(onPacket: (p: VideoPacket) => void, size?: Size): () => void;
   /** 只有真机有：请服务端重新发配置包和关键帧。 */

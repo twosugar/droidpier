@@ -313,6 +313,15 @@ export async function connectIosSim(udid: string, name: string, deps: IosSimDeps
   };
 
   // 分屏时几台一起编码，按格子的大小缩小了再编（1206x2622 每帧约 10 ms，736x1598 约 4 ms，2026-12-23 M4 实测）。
+  // 没有订阅者时小程序不编码：模拟器画面在动、页面却在后台或关了的时候，不占编码器和 CPU。
+  // 小程序启动时是开着的，connect 要等它的第一个关键帧
+  let watching = true;
+  const syncWatch = () => {
+    const on = subs.size > 0;
+    if (on === watching) return;
+    watching = on;
+    cmd({ t: "watch", on });
+  };
   // 有一个订阅者要原始尺寸就不缩；0 是不缩
   let sentSize = "0x0";
   const syncSize = () => {
@@ -338,10 +347,12 @@ export async function connectIosSim(udid: string, name: string, deps: IosSimDeps
     frames: () => () => {},
     video(onPacket, size) {
       subs.set(onPacket, size ?? null);
+      syncWatch();
       syncSize();
       if (lastConfig) onPacket(lastConfig);
       return () => {
         subs.delete(onPacket);
+        syncWatch();
         syncSize();
       };
     },
@@ -428,6 +439,8 @@ export async function connectIosSim(udid: string, name: string, deps: IosSimDeps
     firstKey = () => done();
     failStart = (e) => done(e);
   });
+  // 连上了还没人看（页面在后台、只有 AI 客户端连着）：先停下
+  syncWatch();
   return session;
 }
 

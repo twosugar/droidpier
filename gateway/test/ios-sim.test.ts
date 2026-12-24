@@ -185,7 +185,7 @@ test("connectIosSim：等到第一个关键帧才连上，尺寸取自小程序�
   assert.deepEqual(got.map((p) => p.config), [true]);
   await s.touch(10, 20, true);
   s.requestKeyFrame!();
-  assert.deepEqual(h.writes.map((l) => JSON.parse(l)), [{ t: "touch", x: 10, y: 20, down: true }, { t: "keyframe" }]);
+  assert.deepEqual(h.writes.map((l) => JSON.parse(l)), [{ t: "watch", on: false }, { t: "watch", on: true }, { t: "touch", x: 10, y: 20, down: true }, { t: "keyframe" }]);
   h.writes.length = 0;
   await s.key("Enter", "keydown");
   assert.deepEqual(h.writes.map((l) => JSON.parse(l)), [{ t: "hidkey", usage: 0x28, down: true }]);
@@ -214,6 +214,7 @@ test("connectIosSim：小程序报错或退出时连接失败，带上原因；�
   s.onClosed(() => closed++);
   h3.exit(1);
   assert.equal(closed, 1);
+  h3.writes.length = 0;
   await s.touch(1, 1, true);
   assert.equal(h3.writes.length, 0);
 });
@@ -308,7 +309,7 @@ test("connectIosSim：小程序报能转、有铰链时 caps 跟着改；rotate 
   await s.rotate("left");
   await s.rotate("left");
   await s.hinge!(0);
-  assert.deepEqual(h.writes.map((l) => JSON.parse(l)), [
+  assert.deepEqual(h.writes.map((l) => JSON.parse(l)).filter((m) => m.t !== "watch"), [
     { t: "orient", value: "landscape-right" },
     { t: "orient", value: "pud" },
     { t: "orient", value: "landscape-right" },
@@ -327,7 +328,7 @@ test("connectIosSim：小程序没报能转（旧小程序、不支持的系统�
   assert.deepEqual(s.caps, IOS_SIM_CAPS);
   await assert.rejects(s.rotate("right"), /暂不支持/);
   await assert.rejects(s.hinge!(90), /暂不支持/);
-  assert.equal(h.writes.length, 0);
+  assert.deepEqual(h.writes.map((l) => JSON.parse(l).t), ["watch"]);
 });
 
 test("connectIosSim：连上时界面已经横着的 iPhone 从这个朝向接着转；折叠机不猜，从竖的开始", async () => {
@@ -343,7 +344,7 @@ test("connectIosSim：连上时界面已经横着的 iPhone 从这个朝向接�
   h2.push(Buffer.concat([eventPkt({ t: "ready", width: 2007, height: 2853, rotation: 90, rotate: true, hinge: true }), videoPkt(2, 2853, 2007, [1])]));
   const s2 = await p2;
   await s2.rotate("right");
-  assert.deepEqual([...h.writes, ...h2.writes].map((l) => JSON.parse(l).value), ["pud", "landscape-right"]);
+  assert.deepEqual([...h.writes, ...h2.writes].map((l) => JSON.parse(l)).filter((m) => m.t === "orient").map((m) => m.value), ["pud", "landscape-right"]);
 });
 
 test("video 的 size：都给了尺寸时按最大的缩，有一个要原始尺寸就不缩；没变时不重发", async () => {
@@ -389,4 +390,21 @@ test("connectIosSim：按帧缓冲尺寸报现在这块屏的圆角，折叠机�
   assert.deepEqual(s.device, outer);
   h.push(eventPkt({ t: "ready", width: 2007, height: 2853 }));
   assert.deepEqual(s.device, inner);
+});
+
+test("没有订阅者时让小程序停下编码：连上后没人看就停，第一个订阅者来了再开，最后一个走了再停", async () => {
+  const h = fakeHelper();
+  const pending = connectIosSim(A, "iPhone 11", deps(h));
+  await new Promise((r) => setImmediate(r));
+  h.push(Buffer.concat([eventPkt({ t: "ready", width: 828, height: 1792 }), videoPkt(1, 828, 1792, [1]), videoPkt(2, 828, 1792, [2])]));
+  const s = await pending;
+  const watches = () => h.writes.splice(0).map((l) => JSON.parse(l)).filter((m) => m.t === "watch").map((m) => m.on);
+  assert.deepEqual(watches(), [false]);
+  const a = s.video!(() => {});
+  const b = s.video!(() => {});
+  assert.deepEqual(watches(), [true]);
+  a();
+  assert.deepEqual(watches(), []);
+  b();
+  assert.deepEqual(watches(), [false]);
 });

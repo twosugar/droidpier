@@ -12,7 +12,8 @@
 //   开始的系统手势，3 是底边：全面屏的回主屏、多任务要带上它，系统才认，2026-11-22 iOS 18.3 实测）、{"t":"keyframe"}、
 //   {"t":"button","source":..,"down":..}（硬件按键，source 见 gateway/src/ios-keys.ts）、{"t":"hidkey","usage":..,"down":..}（键盘，USB HID 键码）、
 //   {"t":"hinge","angle":0..180}（折叠机的铰链角度，0 合上、180 展开）、{"t":"orient","value":"portrait"|"landscape-right"|"pud"|"landscape-left"}（设备朝向）、
-//   {"t":"size","width":..,"height":..}（视频不用比这更大，按比例缩小了再编码；0 是原始尺寸）
+//   {"t":"size","width":..,"height":..}（视频不用比这更大，按比例缩小了再编码；0 是原始尺寸）、
+//   {"t":"watch","on":true|false}（有没有人看：没有时不编码，尺寸、方向变了照样报 ready；再打开时先出一个关键帧）
 // stdin 关闭即退出。
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -69,6 +70,8 @@ static VTPixelRotationSessionRef rotator;
 static CVPixelBufferPoolRef rotatedPool;
 static VTCompressionSessionRef encoder;
 static BOOL forceKey = YES, touching = NO;
+// 有没有人在看（watch 命令）。只在 encodeQ 上用
+static BOOL watching = YES;
 static NSData *lastConfig;
 
 static void writeAll(const void *p, size_t n) {
@@ -190,6 +193,7 @@ static BOOL surfaceBlank(IOSurfaceRef s) {
 
 static void encodeFresh(void) {
   encodeCurrent();
+  if (!watching) return;
   uint64_t gen = ++frameGen;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, REPEAT_AFTER_NS), encodeQ, ^{
     if (gen != frameGen) return;
@@ -234,6 +238,8 @@ static void encodeCurrent(void) {
     event(@{@"t": @"ready", @"width": @(fbWidth), @"height": @(fbHeight), @"rotation": @(rotationDeg),
             @"rotate": @(canRotate), @"hinge": @(hingeAngle)});
   }
+  // 没人看：网关照样要知道尺寸和方向（上面的 ready），画面不用编
+  if (!watching) return;
   if (!encoder) createEncoder();
   CVPixelBufferRef pb = NULL;
   if (CVPixelBufferCreateWithIOSurface(NULL, s, NULL, &pb) != kCVReturnSuccess) return;
@@ -720,6 +726,14 @@ int main(int argc, char **argv) {
             maxW = mw;
             maxH = mh;
             encodeFresh();
+          });
+        } else if ([t isEqual:@"watch"]) {
+          BOOL on = [m[@"on"] boolValue];
+          dispatch_async(encodeQ, ^{
+            if (on == watching) return;
+            watching = on;
+            // 停下期间的画面都没编：从一个关键帧重新开始
+            if (on) { forceKey = YES; lastConfig = nil; encodeFresh(); }
           });
         } else if ([t isEqual:@"keyframe"]) {
           dispatch_async(encodeQ, ^{ forceKey = YES; lastConfig = nil; encodeFresh(); });
