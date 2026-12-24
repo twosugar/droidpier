@@ -168,14 +168,6 @@ static void createEncoder(void) {
 static dispatch_queue_t encodeQ;
 static int64_t pts;
 
-static void encodeCurrent(void);
-// 画面停下 100 ms 后把同一帧再编一遍、编成关键帧：浏览器的硬件解码器总压着最近的帧，收到下一帧才吐出来，
-// 画面静止时最后一帧、切过来时的关键帧就一直显示不出来。重复成 P 帧不行：2026-11-21 Chrome 实测关键帧后跟几个
-// P 帧都一帧不出，再来一个关键帧（IDR 会让解码器把压着的帧全吐出来）才出。代价是每次停下多一个关键帧（约 30 KB）。
-// scrcpy 那边靠 Android 编码器「100 ms 没新帧就重复上一帧」，是同一个问题
-static const int64_t REPEAT_AFTER_NS = 100 * NSEC_PER_MSEC;
-static uint64_t frameGen;
-
 // 帧缓冲是不是全黑：隔 16 个像素取一个点看 RGB。灭着的屏是纯黑；点亮的屏至少有状态栏的白字
 static BOOL surfaceBlank(IOSurfaceRef s) {
   if (!s || IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL) != kIOReturnSuccess) return YES;
@@ -191,17 +183,6 @@ static BOOL surfaceBlank(IOSurfaceRef s) {
   return blank;
 }
 
-static void encodeFresh(void) {
-  encodeCurrent();
-  if (!watching) return;
-  uint64_t gen = ++frameGen;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, REPEAT_AFTER_NS), encodeQ, ^{
-    if (gen != frameGen) return;
-    forceKey = YES;
-    encodeCurrent();
-  });
-}
-
 // 读正在用的屏的界面方向（1 竖、2 倒、3 / 4 横），换成页面的方向（设备顺时针转过的角度）。3 对 90 是对着画面试出来的：
 // 折叠机展开后是 3，按 90 转正后画面是正的、点按的位置对得上；合上是 1；iPhone 一直是 1
 // （2026-11-26 Xcode 27.1 iPhone Duo / iPhone 16 Pro 实测）。只在 encodeQ 上调
@@ -211,6 +192,8 @@ static void readRotation(void) {
   rotationDeg = o == 2 ? 180 : o == 3 ? 90 : o == 4 ? 270 : 0;
 }
 
+// 画面停下后不用再补帧：页面给配置包补了「帧不用重排」的声明（host/src/video.ts 的 withoutReorder），浏览器的解码器来一帧出一帧，
+// 最后一帧、单独一个关键帧都马上显示（2026-12-24 Chrome 实测 1206x2622 和 402x874：每段动画的最后一帧都不用等下一帧）
 static void encodeCurrent(void) {
   IOSurfaceRef s = (__bridge IOSurfaceRef)CALL(screenPort, "framebufferSurface");
   if (!s) return;
@@ -671,19 +654,19 @@ int main(int argc, char **argv) {
           screenIndex = i;
           readRotation();
         }
-        encodeFresh();
+        encodeCurrent();
       };
       // 界面方向变了（开合铰链）：重读方向，按新方向出一帧
       void (^props)(void) = ^{
         if (desc != screenPort) return;
         readRotation();
-        encodeFresh();
+        encodeCurrent();
       };
       ((void (*)(id, SEL, id, id, id, id, id))objc_msgSend)(desc, sel_registerName("registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:"),
                                                          [NSUUID UUID], encodeQ, frame, frame, props);
     }
     // 先出一帧：画面静止时帧回调不来，页面也要能看到当前画面
-    dispatch_async(encodeQ, ^{ readRotation(); encodeFresh(); });
+    dispatch_async(encodeQ, ^{ readRotation(); encodeCurrent(); });
     // 先连好 dtuhidd、查好每块屏的触摸 target，第一下点按不用等
     dispatch_async(inputQ, ^{ dtuConnect(); vendorConnect(); loadTouchTargets(); });
 
@@ -725,7 +708,7 @@ int main(int argc, char **argv) {
             if (mw == maxW && mh == maxH) return;
             maxW = mw;
             maxH = mh;
-            encodeFresh();
+            encodeCurrent();
           });
         } else if ([t isEqual:@"watch"]) {
           BOOL on = [m[@"on"] boolValue];
@@ -733,10 +716,10 @@ int main(int argc, char **argv) {
             if (on == watching) return;
             watching = on;
             // 停下期间的画面都没编：从一个关键帧重新开始
-            if (on) { forceKey = YES; lastConfig = nil; encodeFresh(); }
+            if (on) { forceKey = YES; lastConfig = nil; encodeCurrent(); }
           });
         } else if ([t isEqual:@"keyframe"]) {
-          dispatch_async(encodeQ, ^{ forceKey = YES; lastConfig = nil; encodeFresh(); });
+          dispatch_async(encodeQ, ^{ forceKey = YES; lastConfig = nil; encodeCurrent(); });
         }
       }
       dispatch_sync(outQ, ^{});

@@ -1071,12 +1071,16 @@ export async function startServer(opts: {
       if (ses.kind === "phone" && ses.video) {
         // 真机是 H.264：按顺序发、积压时丢到下一个关键帧；手机时钟和电脑不同，不算延迟
         const sender = createVideoSender({ send: (b) => ws.send(b), buffered: () => ws.bufferedAmount, requestKey: () => ses.requestKeyFrame?.() });
-        unsubscribe = ses.video((p) => {
+        const stop = ses.video((p) => {
           conn.stats.recv++;
           conn.stats.sent++;
           conn.stats.bytes += p.data.length;
           sender.push(p);
         }, size.width > 0 && size.height > 0 ? size : undefined);
+        unsubscribe = () => {
+          stop();
+          sender.close();
+        };
         ses.requestKeyFrame?.();
         return;
       }

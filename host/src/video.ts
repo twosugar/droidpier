@@ -21,7 +21,7 @@ const HIGH_PROFILES = new Set([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 13
 /**
  * 配置包的 SPS 没带 VUI 时补上一份，声明帧不用重排（max_num_reorder_frames = 0）。
  * 没有这个声明，解码器得当作后面可能有要先显示的帧，攒满缓冲才出：iOS 模拟器的 1206x2622（VideoToolbox 编码，不带 VUI）
- * 在 Chrome 里每帧晚 8 帧、约 135 ms，动画最后 8 帧要等画面停下后的关键帧才一起出来，看着就是卡一下再跳到结尾；
+ * 在 Chrome 里每帧晚 8 帧、约 135 ms，画面停下时最后 8 帧压在解码器里出不来；
  * 补上后每帧 1–3 ms（2026-12-24 实测）。页面收到的流都按到达顺序显示，没有要重排的帧。
  * 已经带 VUI 的、看不懂的原样返回。
  */
@@ -123,12 +123,33 @@ export function withoutReorder(config: Uint8Array): Uint8Array {
   return res;
 }
 
+/**
+ * 给 requestRestart 限频：gapMs 内最多发一次，窗口内再来的合并成一次、窗口结束时补发。
+ * 不能直接丢：iOS 模拟器不会自己出关键帧，丢掉的那次之后画面要是停了，就再没有帧来触发下一次请求，页面一直停在旧画面上。
+ */
+export function createRestartLimiter(o: { send(): void; gapMs: number; now?(): number }): () => void {
+  const now = o.now ?? Date.now;
+  let last = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const send = () => {
+    timer = undefined;
+    last = now();
+    o.send();
+  };
+  return () => {
+    if (timer !== undefined) return;
+    const wait = last + o.gapMs - now();
+    if (wait <= 0) send();
+    else timer = setTimeout(send, wait);
+  };
+}
+
 export type Decoder = { decode(key: boolean, data: Uint8Array): void; close(): void; queueSize(): number };
 
 /**
  * 按包到达顺序喂解码器：配置包换解码器，换完等关键帧；关键帧前拼上配置包。
  * 解码器出错（坏包、硬件解码器被回收）后就不能再用了：丢掉它并调用 requestRestart，让网关重发配置包和关键帧。
- * 积压丢帧后也要请求：iOS 模拟器只在画面停下时才自己出关键帧，光等着，动画期间画面就一直定住。
+ * 积压丢帧后也要请求：iOS 模拟器不会自己出关键帧，光等着画面就一直定住。
  */
 export function createVideoPipe(o: { makeDecoder(codec: string, onError: () => void): Decoder; requestRestart?(): void }) {
   let decoder: Decoder | null = null;
@@ -155,7 +176,7 @@ export function createVideoPipe(o: { makeDecoder(codec: string, onError: () => v
       if (!decoder) return;
       if (!h.key) {
         if (!gotKey) {
-          // requestRestart 限了频率，这一次可能没发出去：等到之前每来一帧都再请求
+          // 页面在后台时 requestRestart 不发：等到之前每来一帧都再请求
           if (overflowed) o.requestRestart?.();
           return;
         }

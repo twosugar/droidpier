@@ -1,6 +1,6 @@
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { codecFromSps, createVideoPipe, withoutReorder } from "../../host/src/video.ts";
+import { codecFromSps, createRestartLimiter, createVideoPipe, withoutReorder } from "../../host/src/video.ts";
 import type { VideoHeader } from "../protocol.ts";
 
 // 原型在 SM-G9910 上解出来的 codec 是 avc1.64002a：SPS 的 profile 0x64、constraint 0x00、level 0x2a
@@ -135,7 +135,7 @@ test("createVideoPipe：积压丢帧后请求重来，直到等来关键帧；�
   queue = 9;
   pipe.push(h(3, "delta"), delta);
   assert.equal(restarts, 1);
-  // 上一次可能被调用方的限频吞掉
+  // 页面在后台时调用方不发
   pipe.push(h(4, "delta"), delta);
   assert.equal(restarts, 2);
   queue = 0;
@@ -144,6 +144,34 @@ test("createVideoPipe：积压丢帧后请求重来，直到等来关键帧；�
   pipe.push(h(7, "key"), new Uint8Array([0x65]));
   pipe.push(h(8, "delta"), delta);
   assert.equal(restarts, 2);
+});
+
+test("createRestartLimiter：窗口内再来的请求不丢，合并成一次在窗口结束时补发", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let t = 10_000;
+    let sent = 0;
+    const restart = createRestartLimiter({ gapMs: 2000, send: () => void sent++, now: () => t });
+    restart();
+    assert.equal(sent, 1);
+    t += 500;
+    restart();
+    restart();
+    assert.equal(sent, 1);
+    // 之后画面停了、不再有帧来触发请求：到点也要发出去
+    t += 1499;
+    mock.timers.tick(1499);
+    assert.equal(sent, 1);
+    t += 1;
+    mock.timers.tick(1);
+    assert.equal(sent, 2);
+    // 过了窗口的马上发
+    t += 2000;
+    restart();
+    assert.equal(sent, 3);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 const bytes = (hex: string) => new Uint8Array(Buffer.from(hex, "hex"));

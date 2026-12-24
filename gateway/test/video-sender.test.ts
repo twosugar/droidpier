@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { createVideoSender } from "../src/video-sender.ts";
 import { decodeVideoHeader } from "../../shared/protocol.ts";
@@ -87,4 +87,46 @@ test("积压中请求来的关键帧也被丢了：积压清掉后再请求一�
   assert.equal(f.keyRequests, 2);
   s.push(pkt("key", 5));
   assert.deepEqual(tags(), [1, 5]);
+});
+
+test("积压中请求来的关键帧被丢了、之后画面不动没有包来：积压清掉后自己再请求一次", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const { f, s, tags } = fake(100);
+    s.push(pkt("key", 1));
+    f.buffered = 200;
+    s.push(pkt("delta", 2));
+    s.push(pkt("key", 3));
+    assert.equal(f.keyRequests, 1);
+    // 积压还在：先不请求，请求来的还是会被丢
+    mock.timers.tick(200);
+    assert.equal(f.keyRequests, 1);
+    f.buffered = 0;
+    mock.timers.tick(50);
+    assert.equal(f.keyRequests, 2);
+    s.push(pkt("key", 4));
+    assert.deepEqual(tags(), [1, 4]);
+    // 只请求这一次
+    mock.timers.tick(1000);
+    assert.equal(f.keyRequests, 2);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("close 之后不再请求关键帧", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const { f, s } = fake(100);
+    s.push(pkt("key", 1));
+    f.buffered = 200;
+    s.push(pkt("delta", 2));
+    s.push(pkt("key", 3));
+    s.close();
+    f.buffered = 0;
+    mock.timers.tick(1000);
+    assert.equal(f.keyRequests, 1);
+  } finally {
+    mock.timers.reset();
+  }
 });
