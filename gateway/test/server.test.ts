@@ -2550,7 +2550,9 @@ class FakePhone extends FakeSession {
     this.avdName = undefined;
     this.device = { width: 864, height: 1920 };
   }
-  video(cb: (p: VideoPacket) => void) {
+  videoSizes: Array<{ width: number; height: number } | undefined> = [];
+  video(cb: (p: VideoPacket) => void, size?: { width: number; height: number }) {
+    this.videoSizes.push(size);
     this.videoSubs.push(cb);
     return () => { this.videoSubs = this.videoSubs.filter((x) => x !== cb); };
   }
@@ -2599,6 +2601,14 @@ test("真机：订阅时请求一次关键帧；P 帧在关键帧之前不发", 
   phone.pushPacket("delta", 3);
   await until(() => videoTags(c).length === 2);
   assert.deepEqual(videoTags(c), [2, 3]);
+});
+
+test("视频按页面显示的大小订阅，跟着当前设备的连接也一样；resize 后按新的大小", async (t) => {
+  const { c, phone } = await phoneSetup(t);
+  assert.deepEqual(phone.videoSizes.at(-1), { width: 540, height: 1170 });
+  c.ws.send(JSON.stringify({ t: "resize", width: 300, height: 650 }));
+  await until(() => phone.videoSizes.at(-1)?.width === 300);
+  assert.deepEqual(phone.videoSizes.at(-1), { width: 300, height: 650 });
 });
 
 test("真机会话关闭：页面收到 phone-closed", async (t) => {

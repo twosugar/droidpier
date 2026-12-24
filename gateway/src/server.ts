@@ -1066,7 +1066,7 @@ export async function startServer(opts: {
           conn.stats.sent++;
           conn.stats.bytes += p.data.length;
           sender.push(p);
-        }, conn.view ? size : undefined);
+        }, size.width > 0 && size.height > 0 ? size : undefined);
         ses.requestKeyFrame?.();
         return;
       }
