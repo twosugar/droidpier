@@ -71,3 +71,67 @@ test("两个并发 use：只留一个活会话，被替换的那个被 close", a
   assert.equal(s1!.closed, true);
   assert.equal(s2!.closed, false);
 });
+
+/** 按名字各开一个会话，记下开了几次。 */
+function pool() {
+  const opened: Array<ReturnType<typeof fake>> = [];
+  const get = cachedSession(async (name) => {
+    const s = fake(name ?? "A");
+    Object.assign(s, { id: name ?? "A", kind: "phone" });
+    opened.push(s);
+    return s;
+  });
+  return { opened, get };
+}
+const settle = () => new Promise((r) => setTimeout(r, 5));
+
+test("view：同一台只开一个会话，最后一个用的人走了才关；重复 release 只算一次", async () => {
+  const { opened, get } = pool();
+  const [v1, v2] = await Promise.all([get.view("B"), get.view("B")]);
+  assert.equal(opened.length, 1);
+  assert.equal(v1!.session, v2!.session);
+  v1!.release();
+  v1!.release();
+  await settle();
+  assert.equal(opened[0].closed, false);
+  v2!.release();
+  await settle();
+  assert.equal(opened[0].closed, true);
+});
+
+test("view 当前设备：共用缓存的会话，放掉时不关；当前设备换走时格子还在用也不关", async () => {
+  const { opened, get } = pool();
+  const a = await get();
+  const v = await get.view("A");
+  assert.equal(v!.session, a);
+  v!.release();
+  await settle();
+  assert.equal(opened[0].closed, false);
+  const again = await get.view("A");
+  await get.use("B");
+  assert.equal(opened[0].closed, false);
+  again!.release();
+  await settle();
+  assert.equal(opened[0].closed, true);
+  assert.equal(opened[1].closed, false);
+});
+
+test("use 切到格子里正看着的设备：用同一个会话，格子关了也不断", async () => {
+  const { opened, get } = pool();
+  await get();
+  const v = await get.view("B");
+  assert.equal(await get.use("B"), v!.session);
+  assert.equal(opened.length, 2);
+  v!.release();
+  await settle();
+  assert.equal(opened[1].closed, false);
+});
+
+test("view 的会话自己退出后，再 view 重新开", async () => {
+  const { opened, get } = pool();
+  const v = await get.view("B");
+  opened[0].fireClosed();
+  v!.release();
+  assert.notEqual((await get.view("B"))!.session, v!.session);
+  assert.equal(opened.length, 2);
+});

@@ -3,7 +3,7 @@ title: Phones
 description: Use an Android phone over USB in the page - what it needs, how to switch to it, and what works differently from an emulator.
 ---
 
-Besides Android virtual devices, the page can show a real Android phone that is plugged into your Mac with a USB cable. The page still shows one device at a time: the phone or an emulator.
+Besides Android virtual devices, the page can show a real Android phone that is plugged into your Mac with a USB cable.
 
 ## What you need
 

@@ -21,8 +21,9 @@ export const PROTOCOL_VERSION = 1;
  * 10：hello 的 lang 和 lang 消息：网关按页面的语言发文字（没说时中文）。
  * 11：iOS 模拟器能旋转（caps.rotate），折叠机能开合铰链（caps.hinge、hinge 消息）。
  * 12：nshApps / nshOpen（App 里的 nsh 页面，可连本机 nsh dev）；日志过滤条件的 tag。
+ * 13：hello 的 view：这条连接只看这一台设备，不跟着当前设备切换（分屏）；select 消息。
  */
-export const GATEWAY_LEVEL = 12;
+export const GATEWAY_LEVEL = 13;
 
 /** logcatRead 一次最多要多少行（WebMCP 的 droidpier_read_logcat）。 */
 export const LOGCAT_READ_MAX = 1000;
@@ -338,7 +339,11 @@ export type AdbErrorCode = "adb-unresponsive";
 export type ClientMsg =
   /** token：旧页面还会带上网关启动口令，网关不再看它。 */
   /** lang：页面的界面语言，网关发给它的文字用这种（不带时中文，旧页面）。 */
-  | { t: "hello"; version: number; width: number; height: number; token?: string; lang?: Lang }
+  /**
+   * view：这条连接固定看这台设备（AVD 名、adb 序列号或 iOS 模拟器的 UDID，同 use 的 name），分屏里的一格用；
+   * 只发给 GATEWAY_LEVEL ≥ 13 的网关，旧网关不看这个字段、会给当前设备。
+   */
+  | { t: "hello"; version: number; width: number; height: number; token?: string; lang?: Lang; view?: string }
   /** 页面换了界面语言（只发给 GATEWAY_LEVEL ≥ 10 的网关）。 */
   | { t: "lang"; lang: Lang }
   | { t: "touch"; x: number; y: number; down: boolean }
@@ -359,6 +364,8 @@ export type ClientMsg =
   | { t: "hinge"; angle: number }
   | { t: "screenshot" }
   /** 页面转到后台：停推画面，直到 resume。 */
+  /** 页面选中了这条连接看的设备（分屏里点了它）：AI 客户端（MCP）操作的就是它。只发给 GATEWAY_LEVEL ≥ 13 的网关。 */
+  | { t: "select" }
   | { t: "pause" }
   | { t: "resume" }
   /** 下面几条带请求编号 rid，回复原样带回。 */
@@ -523,6 +530,7 @@ export function parseClientMsg(raw: string): ClientMsg | null {
       if (!isNum(o.version) || !isNum(o.width) || !isNum(o.height)) return null;
       if (o.token !== undefined && !isStr(o.token)) return null;
       if (o.lang !== undefined && !LANGS.includes(o.lang as Lang)) return null;
+      if (o.view !== undefined && (!isStr(o.view) || !o.view)) return null;
       return o as ClientMsg;
     case "lang":
       if (!LANGS.includes(o.lang as Lang)) return null;
@@ -565,6 +573,7 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     case "avds":
     case "stop":
     case "screenshot":
+    case "select":
     case "pause":
     case "resume":
       return o as ClientMsg;

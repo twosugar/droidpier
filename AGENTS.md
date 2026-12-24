@@ -23,7 +23,7 @@ gateway/src/     The gateway (runs on Node 22.6+ directly from TypeScript; bundl
   avd.ts           Lists AVDs (emulator -list-avds + config.ini) with their running state
   lifecycle.ts     Starts an AVD and waits for sys.boot_completed (the boot job); stops one
   emulator.ts      One connected emulator (EmulatorSession): frames, touch, keys, rotation, clipboard, exit
-  session-cache.ts The current session, rediscovered after it exits
+  session-cache.ts The current session, rediscovered after it exits, and the sessions split view connections share
   sdk.ts           gRPC client loaded from the SDK's emulator_controller.proto (no generated code is committed)
   adb.ts           adb calls with timeouts and a per-device queue; AdbUnresponsive
   ios-sim.ts       iOS Simulator: simctl list / boot / shutdown, and a session whose screen and touch come from

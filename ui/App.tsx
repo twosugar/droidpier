@@ -21,6 +21,8 @@ import { currentIosSimOf, iosSimRows, iosSimStatus } from "./ios-sims";
 import { canPick, currentPhoneOf, phoneDetail, phoneLabel, phoneStatus, showPhones, splitPhones, mumuRows, mumuRowStatus, mumuRowTitle, type MumuRow, phoneTitle } from "./phones";
 import { h5PollMs } from "./h5-poll";
 import { shouldCloseConsole, type ConsoleEvent } from "./console-gone";
+import { gridLayout, nextOrder, revealView, visibleViews, type RunningDevice } from "./split-view";
+import type { ViewInfo } from "../host/src/views";
 import { activePage, foregroundPkg, h5KeyShown, pickPage, visiblePkg, visibleTitle } from "./h5-pages";
 import { addressEdit, addressShown, addressSubmit, type AddressDraft } from "./address-field";
 import { emulatorButtonShown, missingEmulatorItems, setupCardShown, setupNeeded } from "./setup-card";
@@ -278,6 +280,11 @@ const animateNext = () => {
 
 // 机身边框：内边距 + 1 像素描边
 const BEZEL = 11;
+/** 分屏里一格的机身边框和标题行（CONTROL.sm + SPACE.part）。 */
+const TILE_BEZEL = 7;
+const TILE_HEAD = 32;
+const TILE_MIN_W = 120;
+const TILE_GAP = 24;
 // 侧栏宽度；窗口窄于 SIDEBAR_AUTO_HIDE 时自动收起。960 时减去侧栏和外边距（272）还剩 688，放得下下面两个最小宽度（280 + 360）
 const SIDEBAR_W = 264;
 const SIDEBAR_AUTO_HIDE = 960;
@@ -304,6 +311,7 @@ const avdLabel = (a: Avd) => a.displayName ?? a.name;
 const CLOSE: Msg = { en: "Close", zh: "关闭" };
 const CANCEL: Msg = { en: "Cancel", zh: "取消" };
 const H5_DEBUG: Msg = { en: "H5 debugging", zh: "H5 调试" };
+const SPLIT: Msg = { en: "Split view", zh: "分屏" };
 const LOGS: Msg = { en: "Logs", zh: "日志" };
 const MORE: Msg = { en: "More actions", zh: "更多操作" };
 /** 读屏念的一行：名字和状态，中文用逗号隔开。 */
@@ -322,6 +330,7 @@ const ICON_PATHS = {
   // 折叠机的三种姿态：合上（一块屏，左边是折痕）、半折（书立着）、展开（两半摊平）
   foldClosed: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M10 3v18"/>',
   foldHalf: '<path d="M12 5v15"/><path d="M12 5 5 3v15l7 2"/><path d="m12 5 7-2v15l-7 2"/>',
+  split: '<rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/>',
   foldOpen: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/>',
   reboot: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
   code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
@@ -1705,6 +1714,38 @@ function App() {
   // 连上后画出过第一帧没有（host 的 painted）
   const painted = signal(true);
   const deviceSize = signal({ width: 0, height: 0 });
+  // 分屏（ui/split-view.ts）：默认开，运行中的设备都显示；closed 是用户关掉的，和开关一起存在这台浏览器里。
+  // views 是 host 现在的画面（host/src/views.ts），activeView 是选中的那个：上面的 deviceId、caps、state 说的都是它
+  const splitPref = signal<boolean | null>(null);
+  const splitClosed = signal<string[]>([]);
+  const splitOrder = signal<string[]>([]);
+  const views = signal<ViewInfo[]>([]);
+  const activeView = signal("");
+  // primary 那个现在显不显示（它的设备被用户关掉时不显示）
+  const primaryShown = signal(true);
+  host.call("emu.split", {}).then((r: unknown) => {
+    const { on, closed } = r as { on: boolean; closed: string[] };
+    splitClosed.set(closed);
+    splitPref.set(on);
+  });
+  const applyViews = (p: { list: ViewInfo[]; active: string }) => {
+    views.set(p.list);
+    activeView.set(p.active);
+  };
+  host.on("emu.views", applyViews);
+  host.call("emu.views", {}).then((p: unknown) => applyViews(p as { list: ViewInfo[]; active: string }));
+  const primaryView = () => views().find((v) => v.view === null);
+  const splitOk = () => primaryView()?.split === true;
+  const splitOn = () => splitOk() && splitPref() === true;
+  const tiles = () => {
+    const at = (v: ViewInfo) => {
+      const i = splitOrder().indexOf(v.view ?? running().find((r) => r.id === v.deviceId)?.name ?? "");
+      return i < 0 ? -1 : i;
+    };
+    return splitOn() ? views().filter((v) => v.view !== null || primaryShown()).sort((a, b) => at(a) - at(b)) : [];
+  };
+  // 只有一台时和不分屏一样画：机身大、转向有动画
+  const split = () => tiles().length > 1;
   const boots = signal<Record<string, Boot>>({});
   // 画面上方的通知（ui/banners.ts 的 Notices）：错误留着等用户关，一般消息显示出来后几秒收起
   const notices = signal<Notices>(NO_NOTICES);
@@ -1943,10 +1984,18 @@ function App() {
   host.on("emu.status", (p: { state: State; serial: number; upgrade: string | null; rev: number } & DeviceStatus) => {
     if (isStaleStatus(p.rev, statusRev)) return;
     statusRev = p.rev;
-    closeIfGone({ kind: "status", state: p.state, device: p.deviceId ?? "" });
+    const gone: ConsoleEvent = { kind: "status", state: p.state, device: p.deviceId ?? "" };
+    // 分屏里点了另一台：控制台留着，换成调试那台的页面
+    const swap = split() && p.state === "connected" && gone.device !== "";
+    if (!swap) closeIfGone(gone);
     state.set(p.state);
     serial.set(p.serial ?? 0);
     applyDevice(p);
+    if (swap && shouldCloseConsole(inspected(), gone)) {
+      // 列表还是上一台的：先清掉，免得拿它的页面去新的这台上找
+      pages.set(null);
+      closeIfGone(gone, true);
+    }
     upgrade.set(p.upgrade);
   });
   host.on("emu.stats", (p: { fps: number; latencyMs: number }) => {
@@ -2035,6 +2084,7 @@ function App() {
   cleanup(() => clearTimeout(pendingTimer));
   const begin = (name: string, what: "start" | "use") => {
     if (pending()) return;
+    if (what === "start") reopen(name);
     pending.set({ name, what });
     pendingTimer = setTimeout(() => pendingEvent({ kind: "timeout" }), PENDING_MS);
     (host.call(what === "start" ? "emu.start" : "emu.use", { name }) as Promise<{ ok: boolean }>).then((r) => {
@@ -2200,8 +2250,94 @@ function App() {
     lastCurrent = name;
     selected.set(name);
   });
+  // 能显示画面的设备：开着 gRPC 的模拟器、能用的手机和 MuMu、开着的 iOS 模拟器
+  const running = (): RunningDevice[] => [
+    ...(avds() ?? []).filter((a) => a.running === "grpc").map((a) => ({ name: a.name, id: `emulator-${a.serial}`, label: avdLabel(a) })),
+    ...(phones() ?? []).filter(canPick).map((p) => ({ name: p.id, id: p.id, label: phoneTitle(p, mumu()) })),
+    ...(iosSims() ?? []).filter((s) => s.state === "booted").map((s) => ({ name: s.udid, id: s.udid, label: s.name })),
+  ];
+  const tileLabel = (v: ViewInfo) => running().find((r) => (v.view === null ? r.id === v.deviceId : r.name === v.view))?.label ?? v.view ?? t(NO_DEVICE);
+  const saveSplit = () => void host.call("emu.setSplit", { on: splitPref() === true, closed: splitClosed() });
+  // 该显示哪几台变了就告诉 host。primary 已经在看的不另开；它还没定下来（刚打开页面）时先等着
+  let sentViews = "";
+  effect(() => {
+    const p = primaryView();
+    if (!splitOn() || !p) {
+      if (sentViews) void host.call("emu.views", { names: [], primary: true });
+      sentViews = "";
+      return;
+    }
+    if (p.state === "connecting" || gatewayDown(p.state as State)) return;
+    const run = running();
+    const own = run.find((r) => r.id === p.deviceId);
+    const order = nextOrder(splitOrder(), run.map((r) => r.name), own?.name);
+    splitOrder.set(order);
+    const shown = visibleViews(order, splitClosed());
+    const names = shown.filter((n) => n !== own?.name);
+    // 连着但列表里还没有它（列表还没到）：照样显示
+    const primary = shown.length === 0 || (p.deviceId !== "" && (!own || shown.includes(own.name)));
+    primaryShown.set(primary);
+    const key = JSON.stringify([names, primary]);
+    if (key === sentViews) return;
+    sentViews = key;
+    void host.call("emu.views", { names, primary });
+  });
+  // 侧栏里点了一台运行中的设备：显示它（关掉过的打开，满了换掉最后一格）并选中；它那一格可能还没建好，等 views 里有了再选
+  const wantActive = signal<string | null>(null);
+  const showInSplit = (name: string) => {
+    if (!splitOn()) return false;
+    const r = revealView(splitOrder(), splitClosed(), name);
+    splitOrder.set(r.order);
+    splitClosed.set(r.closed);
+    saveSplit();
+    wantActive.set(name);
+    return true;
+  };
+  effect(() => {
+    const name = wantActive();
+    const id = running().find((r) => r.name === name)?.id;
+    const v = name === null ? undefined : tiles().find((x) => (x.view === null ? x.deviceId === id : x.view === name));
+    if (!v) return;
+    wantActive.set(null);
+    void host.call("emu.activate", { key: v.key });
+  });
+  // 关掉过的设备又启动了：重新显示
+  const reopen = (name: string) => {
+    if (!splitClosed().includes(name)) return;
+    splitClosed.set(splitClosed().filter((n) => n !== name));
+    saveSplit();
+  };
+  const closeTile = (v: ViewInfo) => {
+    const name = v.view ?? running().find((r) => r.id === v.deviceId)?.name;
+    if (!name) return;
+    animateNext();
+    splitClosed.set([...splitClosed().filter((n) => n !== name), name]);
+    saveSplit();
+  };
+  const toggleSplit = () => {
+    const on = !splitPref();
+    const active = views().find((v) => v.key === activeView());
+    animateNext();
+    // 关掉分屏：留下选中的那台
+    if (!on && active?.view) gw(host.call("emu.use", { name: active.view }));
+    splitPref.set(on);
+    // 重新打开时把关掉过的也显示出来
+    if (on) splitClosed.set([]);
+    saveSplit();
+  };
+  const grid = () => gridLayout(deviceArea(), tiles().map((v) => ({ device: tileDevice(v), rotation: v.rotation })), TILE_GAP, TILE_HEAD);
+  const tileDevice = (v: ViewInfo) => (v.device.width ? v.device : { width: 1080, height: 2340 });
+  const tileFrame = (v: ViewInfo) => {
+    const { cell } = grid();
+    return deviceFrame({ width: cell.width, height: cell.height - TILE_HEAD }, tileDevice(v), v.rotation, TILE_BEZEL);
+  };
+  // 每格按最宽的机身收窄，几台挨着放在中间；标题行至少要放得下几个字和关闭按钮
+  const tileWidth = () => Math.max(TILE_MIN_W, ...tiles().map((v) => tileFrame(v).width));
+  const onTile = (name: string) => split() && tiles().some((v) => (v.view ?? running().find((r) => r.id === v.deviceId)?.name) === name);
   const isCurrent = (a: Avd) => a.running === "grpc" && a.serial === serial() && (state() === "connected" || state() === "rebooting");
-  const shown = () => (avds() ?? []).find((a) => a.name === selected()) ?? currentAvd() ?? null;
+  // 分屏时主区说的是选中的那一格，不看侧栏上次点的是谁
+  const shown = () => (split() ? null : (avds() ?? []).find((a) => a.name === selected())) ?? currentAvd() ?? null;
+  const rowOn = (id: string) => (split() ? deviceId() === id : selected() === id);
   // 主区现在显示的就是画面上这台：没有选中的设备时（列表里没有它），连着就算
   const shownIsLive = () => { const a = shown(); return a ? isCurrent(a) : state() === "connected"; };
   // 画面上连着（或重启中）的模拟器设备；画面上是手机或没有设备时为 null
@@ -2218,6 +2354,7 @@ function App() {
     if (!canPick(p)) return;
     if (p.id !== selected()) animateNext();
     selected.set(p.id);
+    if (!gatewayDown(state()) && showInSplit(p.id)) return;
     // 没连着网关时列表是旧的，只选中，不去切换（同 pickDevice）
     if (!gatewayDown(state()) && !isCurrentPhone(p)) gw(host.call("emu.use", { name: p.id }));
   };
@@ -2229,12 +2366,13 @@ function App() {
   const pickDevice = (a: Avd) => {
     if (a.name !== selected()) animateNext();
     selected.set(a.name);
+    if (!gatewayDown(state()) && a.running === "grpc" && showInSplit(a.name)) return;
     // 没连着网关时列表是旧的，只选中，不去切换
     if (!gatewayDown(state()) && a.running === "grpc" && !isCurrent(a) && a.serial !== serial()) switchTo(a);
   };
   const avdStatus = (a: Avd) => {
     if (gatewayDown(state())) return t({ en: "Status unknown", zh: "状态未知" });
-    if (a.running === "grpc") return isCurrent(a) ? t({ en: "Running · On screen", zh: "运行中 · 当前画面" }) : t({ en: "Running", zh: "运行中" });
+    if (a.running === "grpc") return isCurrent(a) || onTile(a.name) ? t({ en: "Running · On screen", zh: "运行中 · 当前画面" }) : t({ en: "Running", zh: "运行中" });
     if (a.running === "no-grpc") return t({ en: "Running, but can't be taken over", zh: "运行中但无法接管" });
     return bootText(a);
   };
@@ -2530,7 +2668,7 @@ function App() {
   const PhoneRow = (props: { phone: () => PhoneInfo }) => {
     const p = props.phone;
     return (
-      <Button onPress={() => pickPhone(p())} selected={selected() === p().id} accessibilityLabel={listLabel(phoneLabel(p()), phoneStatus(p(), isCurrentPhone(p())))}
+      <Button onPress={() => pickPhone(p())} selected={rowOn(p().id)} accessibilityLabel={listLabel(phoneLabel(p()), phoneStatus(p(), isCurrentPhone(p()) || onTile(p().id)))}
         {...rowStates()} hoverStyle={canPick(p()) ? { backgroundColor: token("accent") } : undefined} activeStyle={canPick(p()) ? pressed() : undefined}
         style={rowStyle()}>
         <View style={avatarStyle()}>
@@ -2538,7 +2676,7 @@ function App() {
         </View>
         <View style={{ flex: 1, minWidth: 0, gap: SPACE.hair }}>
           <Text style={{ color: token("foreground"), ...TYPE.body, fontWeight: WEIGHT.strong }}>{phoneLabel(p())}</Text>
-          <Text style={{ color: p().state === "device" ? token("muted-foreground") : token("warning"), ...TYPE.caption }}>{phoneStatus(p(), isCurrentPhone(p()))}</Text>
+          <Text style={{ color: p().state === "device" ? token("muted-foreground") : token("warning"), ...TYPE.caption }}>{phoneStatus(p(), isCurrentPhone(p()) || onTile(p().id))}</Text>
         </View>
         <Text style={{ color: token("muted-foreground"), ...TYPE.caption }}>{phoneDetail(p())}</Text>
       </Button>
@@ -2549,7 +2687,7 @@ function App() {
   const MumuDeviceRow = (props: { row: () => MumuRow }) => {
     const r = props.row;
     const pickable = () => !!r().phone && canPick(r().phone!);
-    const current = () => !!r().phone && isCurrentPhone(r().phone!);
+    const current = () => !!r().phone && (isCurrentPhone(r().phone!) || onTile(r().phone!.id));
     const ok = () => r().mumu ? r().mumu!.state === "running" && pickable() : pickable();
     const startMumu = () => {
       const m = r().mumu;
@@ -2570,7 +2708,7 @@ function App() {
       <View style={{ flex: 1, minWidth: 0 }}>
       <ContextMenu offset={SPACE.part} popupStyle={menuPopup("top left")} popupStartingStyle={popOut("above")} popupEndingStyle={popOut("above")}
         onOpenChange={releaseOnOpen} trigger={
-          <Button onPress={() => { const ph = r().phone; if (ph) pickPhone(ph); }} selected={!!r().phone && selected() === r().phone!.id}
+          <Button onPress={() => { const ph = r().phone; if (ph) pickPhone(ph); }} selected={!!r().phone && rowOn(r().phone!.id)}
             accessibilityLabel={listLabel(mumuRowTitle(r()), mumuRowStatus(r(), current()))}
             {...rowStates()} hoverStyle={pickable() ? { backgroundColor: token("accent") } : undefined} activeStyle={pickable() ? pressed() : undefined}
             style={rowStyle()}>
@@ -2624,6 +2762,7 @@ function App() {
     if (s.state !== "booted") return;
     if (s.udid !== selected()) animateNext();
     selected.set(s.udid);
+    if (!gatewayDown(state()) && showInSplit(s.udid)) return;
     if (!gatewayDown(state()) && !isCurrentIos(s)) gw(host.call("emu.use", { name: s.udid }));
   };
   // iOS 模拟器一行：开着的点了切过去；没开机的行尾有“启动”；开着的右键能关机（先确认）。样式同 MuMu 那组
@@ -2633,6 +2772,7 @@ function App() {
     const starting = () => iosSimStarting() === s().udid;
     const start = () => {
       const u = s().udid;
+      reopen(u);
       iosSimStarting.set(u);
       // 开机没成功（网关回了错误）时列表不会变：15 秒后让按钮回来（同 MuMu）
       setTimeout(() => { if (iosSimStarting() === u) iosSimStarting.set(null); }, 15_000);
@@ -2643,7 +2783,7 @@ function App() {
       <View style={{ flex: 1, minWidth: 0 }}>
       <ContextMenu offset={SPACE.part} popupStyle={menuPopup("top left")} popupStartingStyle={popOut("above")} popupEndingStyle={popOut("above")}
         onOpenChange={releaseOnOpen} trigger={
-          <Button onPress={() => pickIos(s())} selected={selected() === s().udid} accessibilityLabel={listLabel(s().name, s().runtime, iosSimStatus(s(), isCurrentIos(s())))}
+          <Button onPress={() => pickIos(s())} selected={rowOn(s().udid)} accessibilityLabel={listLabel(s().name, s().runtime, iosSimStatus(s(), isCurrentIos(s()) || onTile(s().udid)))}
             {...rowStates()} hoverStyle={on() ? { backgroundColor: token("accent") } : undefined} activeStyle={on() ? pressed() : undefined}
             style={rowStyle()}>
             <View style={avatarStyle()}>
@@ -2652,7 +2792,7 @@ function App() {
             <View style={{ flex: 1, minWidth: 0, gap: SPACE.hair }}>
               {/* 行尾有“启动”时名字可能放不下：单行省略，行高和别的行一样（同模拟器行） */}
               <Text style={{ color: token("foreground"), ...TYPE.body, fontWeight: WEIGHT.strong, numberOfLines: 1 }}>{noBreak(s().name)}</Text>
-              <Text style={{ color: token("muted-foreground"), ...TYPE.caption }}>{iosSimStatus(s(), isCurrentIos(s()))}</Text>
+              <Text style={{ color: token("muted-foreground"), ...TYPE.caption }}>{iosSimStatus(s(), isCurrentIos(s()) || onTile(s().udid))}</Text>
             </View>
             <If when={s().state !== "shutdown"}>
               <Text style={{ color: token("muted-foreground"), ...TYPE.caption }}>{s().runtime.replace(/^iOS /, "")}</Text>
@@ -2672,6 +2812,63 @@ function App() {
     const u = iosSimStarting();
     if (u !== null && (iosSims() ?? []).find((s) => s.udid === u)?.state !== "shutdown") iosSimStarting.set(null);
   });
+
+  // 文件拖到画面上时盖在机身里的说明，对着选中的那台
+  const DropShade = () => (
+    <If when={drag().active}>
+      <View role="summary" style={{
+        position: "absolute", top: BEZEL - 1, left: BEZEL - 1, right: BEZEL - 1, bottom: BEZEL - 1, pointerEvents: "none",
+        alignItems: "center", justifyContent: "center", gap: SPACE.item, padding: SPACE.section, borderRadius: 34, borderWidth: 2,
+        borderColor: drag().blocked ? token("destructive") : token("primary"), backgroundColor: token("drag-shade"),
+      }}>
+        <Text style={{ color: drag().blocked ? token("destructive") : token("foreground"), ...TYPE.title, textAlign: "center" }}>
+          {drag().blocked
+            ? t({ en: `Can't send: ${drag().blocked}`, zh: `不能发送：${drag().blocked}` })
+            : (() => {
+              const target = currentAvd() ? avdLabel(currentAvd()!) : currentPhone() ? phoneTitle(currentPhone()!, mumu()) : currentIos() ? currentIos()!.name : null;
+              return target
+                ? t({ en: `Drop to send to ${target}`, zh: `松开以发送到 ${target}` })
+                : t({ en: "Drop to send to this device", zh: "松开以发送到 这台设备" });
+            })()}
+        </Text>
+        <If when={!drag().blocked}>
+          <Text style={{ color: token("muted-foreground"), ...TYPE.caption, textAlign: "center" }}>{viaAdb()
+            ? t({ en: "APKs install directly; other files go to the Download folder", zh: "APK 会直接安装，其他文件放进「下载」文件夹" })
+            : t({ en: "Drag a .app folder, or a .zip / .ipa containing a .app, to install it", zh: "拖 .app 文件夹，或装着 .app 的 .zip / .ipa 来安装" })}</Text>
+        </If>
+      </View>
+    </If>
+  );
+  // 分屏的一格：标题行和机身，点画面就选中它（host 那边管），工具栏跟着换
+  const Tile = (props: { view: () => ViewInfo }) => {
+    const v = props.view;
+    const on = () => v().key === activeView();
+    const focused = () => on() && keyboardShown();
+    const waiting = () => (v().state !== "connected" ? t(LABEL[v().state as State]) : v().painted ? null : t({ en: "Waiting for the screen…", zh: "正在等待画面…" }));
+    return (
+      <View role="group" accessibilityLabel={tileLabel(v())} style={{ width: tileWidth(), height: grid().cell.height, alignItems: "center" }}>
+        <View style={{ width: Math.max(tileFrame(v()).width, TILE_MIN_W), height: TILE_HEAD, flexDirection: "row", alignItems: "center", gap: SPACE.part }}>
+          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: v().state === "connected" ? token("success") : token("warning") }} />
+          <Text style={{ flex: 1, minWidth: 0, color: on() ? token("foreground") : token("muted-foreground"), ...TYPE.caption, fontWeight: on() ? WEIGHT.strong : WEIGHT.medium, numberOfLines: 1 }}>{noBreak(tileLabel(v()))}</Text>
+          <IconButton size="sm" icon="close" label={t({ en: `Hide ${tileLabel(v())}`, zh: `不显示 ${tileLabel(v())}` })} onPress={() => closeTile(v())} />
+        </View>
+        <View style={{ width: tileFrame(v()).width, height: tileFrame(v()).height, flexShrink: 0, padding: TILE_BEZEL - 1, borderRadius: 26, borderWidth: 1, borderColor: focused() ? token("ring") : on() ? token("primary") : token("border-strong"), backgroundColor: token("device-bezel"),
+          boxShadow: on() ? [{ x: 0, y: 0, blur: 0, spread: focused() ? 2 : 1, color: focused() ? token("ring") : token("primary") }] : [], ...ease("fast", "colors") }}>
+          <View testID={`screen-${v().key}`} style={{ flex: 1, minHeight: 0, position: "relative", borderRadius: 20, overflow: "hidden" }} />
+          <If when={waiting()}>
+            {(text) => (
+              <View role="status" style={{ position: "absolute", top: TILE_BEZEL - 1, left: TILE_BEZEL - 1, right: TILE_BEZEL - 1, bottom: TILE_BEZEL - 1, pointerEvents: "none", alignItems: "center", justifyContent: "center", padding: SPACE.item, borderRadius: 20, backgroundColor: token("device-bezel") }}>
+                <Text style={{ color: token("muted-foreground"), ...TYPE.body, textAlign: "center" }}>{text()}</Text>
+              </View>
+            )}
+          </If>
+          <If when={on()}>
+            <DropShade />
+          </If>
+        </View>
+      </View>
+    );
+  };
 
   return (
     <View style={{ flex: 1, flexDirection: "row", backgroundColor: token("background"), ...ease("normal") }}>
@@ -2784,7 +2981,15 @@ function App() {
           </View>
           {/* 能缩：一行放不下时组折到下一行，不把“更多操作”挤出窗口 */}
           <Toolbar accessibilityLabel={t({ en: "Device actions", zh: "设备操作" })} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: SPACE.item, flexShrink: 1, minWidth: 0 }}>
-            <ZoomControl zoom={zoom()} onZoom={setZoom} />
+            {/* 旧网关没有分屏；分屏时每格按格子大小显示，不缩放 */}
+            <If when={splitOk()}>
+              <ToolGroup label={t(SPLIT)}>
+                <ToolToggle icon="split" label={t(SPLIT)} tip={t({ en: "Split view: show every running device", zh: "分屏：同时显示运行中的设备" })} on={splitPref() === true} onChange={toggleSplit} />
+              </ToolGroup>
+            </If>
+            <If when={!split()}>
+              <ZoomControl zoom={zoom()} onZoom={setZoom} />
+            </If>
             <ToolGroup label={t({ en: "Screen", zh: "画面" })}>
               <If when={caps()?.rotate !== false}>
                 <IconButton variant="toolbar" icon="rotateLeft" label={t({ en: "Rotate left", zh: "向左旋转" })} tip={keyTip("⌘←")} disabled={!shownIsLive()} why={liveWhy()} onPress={() => act(host.call("emu.rotate", { dir: "left" }))} />
@@ -2883,6 +3088,13 @@ function App() {
           <View style={{ flex: 1, minHeight: 0, alignItems: "center", gap: SPACE.inset, paddingTop: SPACE.section, paddingBottom: SPACE.group, paddingHorizontal: SPACE.group }}>
             <View onLayout={({ bounds }) => deviceArea.set({ width: bounds.size.width, height: bounds.size.height })}
               style={{ flex: 1, minHeight: 0, alignSelf: "stretch", alignItems: "center", justifyContent: "center", position: "relative" }}>
+              <If when={split()}>
+                {/* 每行放得下 grid().cols 格；最后一行不满时居中 */}
+                <View style={{ width: grid().cols * tileWidth() + (grid().cols - 1) * TILE_GAP, flexDirection: "row", flexWrap: "wrap", justifyContent: "center", rowGap: SPACE.inset, columnGap: TILE_GAP }}>
+                  <Each of={tiles()} key={(v) => v.key}>{(v) => <Tile view={v} />}</Each>
+                </View>
+              </If>
+              <If when={!split()}>
                 {/* 键盘焦点在画面上时机身描一圈焦点环（画布自己不画焦点框）。只过渡颜色：transform 由 motion 逐帧写，再套过渡会把起点拉平，缩放、转向时机身先跳到新尺寸再弹回去 */}
                 <View style={{ width: frame().width, height: frame().height, flexShrink: 0, padding: BEZEL - 1, borderRadius: 44, borderWidth: 1, borderColor: keyboardShown() ? token("ring") : token("border-strong"), backgroundColor: token("device-bezel"),
                   boxShadow: keyboardShown() ? [{ x: 0, y: 0, blur: 0, spread: 2, color: token("ring") }] : [], transform: motion.transform, pointerEvents: turning() ? "none" : "auto", ...ease("fast", "colors") }}>
@@ -2894,30 +3106,9 @@ function App() {
                       <Text style={{ color: token("muted-foreground"), ...TYPE.body, textAlign: "center" }}>{t({ en: "Waiting for the screen…", zh: "正在等待画面…" })}</Text>
                     </View>
                   </If>
-                  <If when={drag().active}>
-                    <View role="summary" style={{
-                      position: "absolute", top: BEZEL - 1, left: BEZEL - 1, right: BEZEL - 1, bottom: BEZEL - 1, pointerEvents: "none",
-                      alignItems: "center", justifyContent: "center", gap: SPACE.item, padding: SPACE.section, borderRadius: 34, borderWidth: 2,
-                      borderColor: drag().blocked ? token("destructive") : token("primary"), backgroundColor: token("drag-shade"),
-                    }}>
-                      <Text style={{ color: drag().blocked ? token("destructive") : token("foreground"), ...TYPE.title, textAlign: "center" }}>
-                        {drag().blocked
-                          ? t({ en: `Can't send: ${drag().blocked}`, zh: `不能发送：${drag().blocked}` })
-                          : (() => {
-                            const target = currentAvd() ? avdLabel(currentAvd()!) : currentPhone() ? phoneTitle(currentPhone()!, mumu()) : currentIos() ? currentIos()!.name : null;
-                            return target
-                              ? t({ en: `Drop to send to ${target}`, zh: `松开以发送到 ${target}` })
-                              : t({ en: "Drop to send to this device", zh: "松开以发送到 这台设备" });
-                          })()}
-                      </Text>
-                      <If when={!drag().blocked}>
-                        <Text style={{ color: token("muted-foreground"), ...TYPE.caption, textAlign: "center" }}>{viaAdb()
-                          ? t({ en: "APKs install directly; other files go to the Download folder", zh: "APK 会直接安装，其他文件放进「下载」文件夹" })
-                          : t({ en: "Drag a .app folder, or a .zip / .ipa containing a .app, to install it", zh: "拖 .app 文件夹，或装着 .app 的 .zip / .ipa 来安装" })}</Text>
-                      </If>
-                    </View>
-                  </If>
+                  <DropShade />
                 </View>
+              </If>
               {/* 选中的不是画面上这台（没在运行、正在启动、正在切换）：盖住画面，说明它的状态 */}
               <If when={!shownIsLive()}>
                 <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", gap: SPACE.item, padding: SPACE.section, backgroundColor: token("background") }}>
