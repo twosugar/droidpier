@@ -10,10 +10,10 @@ import { logCells } from "./log-columns";
 import { isStaleStatus } from "./status-rev";
 import { gbText, spaceCheck } from "../shared/disk-space";
 import { AVD_DISK_MB, avdNameErrorMsg, createItems, defaultAvdName, displayNameErrorMsg, ramMbFor } from "../shared/avd-spec";
-import { ADB_UNRESPONSIVE_MSG, OFFICIAL_ORIGIN, type DeviceCaps, type IosCatalog, type IosSimInfo, type MumuInfo, type NshApp, type PhoneInfo, type Rotation } from "../shared/protocol";
+import { ADB_UNRESPONSIVE_MSG, OFFICIAL_ORIGIN, type Corners, type DeviceCaps, type DeviceScreen, type IosCatalog, type IosSimInfo, type MumuInfo, type NshApp, type PhoneInfo, type Rotation } from "../shared/protocol";
 import { parseTheme, type Theme } from "../shared/theme";
 import { LANGS, parseLang, setLangSource, t, type Lang, type Msg } from "../shared/i18n";
-import { deviceFrame } from "../shared/screen";
+import { deviceFrame, screenCorners } from "../shared/screen";
 import { glideFrames, poseAt, REST, startPose, turnAngle, type Glide } from "./device-motion";
 import { parseZoom, stepZoom, ZOOM_STEPS } from "../shared/zoom";
 import { searchSidebar } from "./device-search";
@@ -283,6 +283,14 @@ const BEZEL = 11;
 /** 分屏里一格的机身边框和标题行（CONTROL.sm + SPACE.part）。 */
 const TILE_BEZEL = 7;
 const TILE_HEAD = 32;
+/** 设备没报屏幕圆角时（Android、旧网关）用的半径。 */
+const SCREEN_RADIUS = 34;
+const TILE_SCREEN_RADIUS = 20;
+/** 四角的圆角；机身比屏幕往外扩 grow，两层同心。 */
+const cornerStyle = (c: Corners, grow = 0) => ({
+  borderTopLeftRadius: c[0] + grow, borderTopRightRadius: c[1] + grow, borderBottomRightRadius: c[2] + grow, borderBottomLeftRadius: c[3] + grow,
+});
+const cornersOr = (c: Corners | null, r: number): Corners => c ?? [r, r, r, r];
 const TILE_MIN_W = 120;
 const TILE_GAP = 24;
 // 侧栏宽度；窗口窄于 SIDEBAR_AUTO_HIDE 时自动收起。960 时减去侧栏和外边距（272）还剩 688，放得下下面两个最小宽度（280 + 360）
@@ -1713,7 +1721,7 @@ function App() {
   const caps = signal<DeviceCaps | null>(null);
   // 连上后画出过第一帧没有（host 的 painted）
   const painted = signal(true);
-  const deviceSize = signal({ width: 0, height: 0 });
+  const deviceSize = signal<DeviceScreen>({ width: 0, height: 0 });
   // 分屏（ui/split-view.ts）：默认开，运行中的设备都显示；closed 是用户关掉的，和开关一起存在这台浏览器里。
   // views 是 host 现在的画面（host/src/views.ts），activeView 是选中的那个：上面的 deviceId、caps、state 说的都是它
   const splitPref = signal<boolean | null>(null);
@@ -1970,7 +1978,7 @@ function App() {
   });
 
   let statusRev = -1;
-  type DeviceStatus = { deviceId?: string; kind?: "emulator" | "phone"; caps?: DeviceCaps | null; device?: { width: number; height: number }; logcat?: boolean; nsh?: boolean; painted?: boolean };
+  type DeviceStatus = { deviceId?: string; kind?: "emulator" | "phone"; caps?: DeviceCaps | null; device?: DeviceScreen; logcat?: boolean; nsh?: boolean; painted?: boolean };
   const applyDevice = (p: DeviceStatus) => {
     deviceId.set(p.deviceId ?? "");
     kind.set(p.kind ?? "emulator");
@@ -2108,6 +2116,7 @@ function App() {
     const d = a?.width && a.height ? { width: a.width, height: a.height } : deviceSize().width ? deviceSize() : { width: 1080, height: 2340 };
     return deviceFrame(deviceArea(), d, rotation() as Rotation, BEZEL, zoom());
   };
+  const corners = () => cornersOr(screenCorners(deviceSize(), rotation() as Rotation, frame().width - 2 * BEZEL), SCREEN_RADIUS);
   // 点缩放、设备转向时机身平滑过渡（ui/device-motion.ts）：只动机身的 transform，画布在机身里跟着一起动，不逐帧排版。
   // 转动中机身不收指针：画布斜着时 getBoundingClientRect 换算出的设备坐标不对。读到存的缩放、换设备时直接换，不做动画
   const motion = createMotion();
@@ -2331,6 +2340,7 @@ function App() {
     const { cell } = grid();
     return deviceFrame({ width: cell.width, height: cell.height - TILE_HEAD }, tileDevice(v), v.rotation, TILE_BEZEL);
   };
+  const tileCorners = (v: ViewInfo) => cornersOr(screenCorners(v.device, v.rotation, tileFrame(v).width - 2 * TILE_BEZEL), TILE_SCREEN_RADIUS);
   // 每格按最宽的机身收窄，几台挨着放在中间；标题行至少要放得下几个字和关闭按钮
   const tileWidth = () => Math.max(TILE_MIN_W, ...tiles().map((v) => tileFrame(v).width));
   const onTile = (name: string) => split() && tiles().some((v) => (v.view ?? running().find((r) => r.id === v.deviceId)?.name) === name);
@@ -2814,11 +2824,11 @@ function App() {
   });
 
   // 文件拖到画面上时盖在机身里的说明，对着选中的那台
-  const DropShade = () => (
+  const DropShade = (props: { inset: number; corners: () => Corners }) => (
     <If when={drag().active}>
       <View role="summary" style={{
-        position: "absolute", top: BEZEL - 1, left: BEZEL - 1, right: BEZEL - 1, bottom: BEZEL - 1, pointerEvents: "none",
-        alignItems: "center", justifyContent: "center", gap: SPACE.item, padding: SPACE.section, borderRadius: 34, borderWidth: 2,
+        position: "absolute", top: props.inset, left: props.inset, right: props.inset, bottom: props.inset, pointerEvents: "none",
+        alignItems: "center", justifyContent: "center", gap: SPACE.item, padding: SPACE.section, ...cornerStyle(props.corners()), borderWidth: 2,
         borderColor: drag().blocked ? token("destructive") : token("primary"), backgroundColor: token("drag-shade"),
       }}>
         <Text style={{ color: drag().blocked ? token("destructive") : token("foreground"), ...TYPE.title, textAlign: "center" }}>
@@ -2852,18 +2862,18 @@ function App() {
           <Text style={{ flex: 1, minWidth: 0, color: on() ? token("foreground") : token("muted-foreground"), ...TYPE.caption, fontWeight: on() ? WEIGHT.strong : WEIGHT.medium, numberOfLines: 1 }}>{noBreak(tileLabel(v()))}</Text>
           <IconButton size="sm" icon="close" label={t({ en: `Hide ${tileLabel(v())}`, zh: `不显示 ${tileLabel(v())}` })} onPress={() => closeTile(v())} />
         </View>
-        <View style={{ width: tileFrame(v()).width, height: tileFrame(v()).height, flexShrink: 0, padding: TILE_BEZEL - 1, borderRadius: 26, borderWidth: 1, borderColor: focused() ? token("ring") : on() ? token("primary") : token("border-strong"), backgroundColor: token("device-bezel"),
+        <View style={{ width: tileFrame(v()).width, height: tileFrame(v()).height, flexShrink: 0, padding: TILE_BEZEL - 1, ...cornerStyle(tileCorners(v()), TILE_BEZEL), borderWidth: 1, borderColor: focused() ? token("ring") : on() ? token("primary") : token("border-strong"), backgroundColor: token("device-bezel"),
           boxShadow: on() ? [{ x: 0, y: 0, blur: 0, spread: focused() ? 2 : 1, color: focused() ? token("ring") : token("primary") }] : [], ...ease("fast", "colors") }}>
-          <View testID={`screen-${v().key}`} style={{ flex: 1, minHeight: 0, position: "relative", borderRadius: 20, overflow: "hidden" }} />
+          <View testID={`screen-${v().key}`} style={{ flex: 1, minHeight: 0, position: "relative", ...cornerStyle(tileCorners(v())), overflow: "hidden" }} />
           <If when={waiting()}>
             {(text) => (
-              <View role="status" style={{ position: "absolute", top: TILE_BEZEL - 1, left: TILE_BEZEL - 1, right: TILE_BEZEL - 1, bottom: TILE_BEZEL - 1, pointerEvents: "none", alignItems: "center", justifyContent: "center", padding: SPACE.item, borderRadius: 20, backgroundColor: token("device-bezel") }}>
+              <View role="status" style={{ position: "absolute", top: TILE_BEZEL - 1, left: TILE_BEZEL - 1, right: TILE_BEZEL - 1, bottom: TILE_BEZEL - 1, pointerEvents: "none", alignItems: "center", justifyContent: "center", padding: SPACE.item, ...cornerStyle(tileCorners(v())), backgroundColor: token("device-bezel") }}>
                 <Text style={{ color: token("muted-foreground"), ...TYPE.body, textAlign: "center" }}>{text()}</Text>
               </View>
             )}
           </If>
           <If when={on()}>
-            <DropShade />
+            <DropShade inset={TILE_BEZEL - 1} corners={() => tileCorners(v())} />
           </If>
         </View>
       </View>
@@ -3096,17 +3106,17 @@ function App() {
               </If>
               <If when={!split()}>
                 {/* 键盘焦点在画面上时机身描一圈焦点环（画布自己不画焦点框）。只过渡颜色：transform 由 motion 逐帧写，再套过渡会把起点拉平，缩放、转向时机身先跳到新尺寸再弹回去 */}
-                <View style={{ width: frame().width, height: frame().height, flexShrink: 0, padding: BEZEL - 1, borderRadius: 44, borderWidth: 1, borderColor: keyboardShown() ? token("ring") : token("border-strong"), backgroundColor: token("device-bezel"),
+                <View style={{ width: frame().width, height: frame().height, flexShrink: 0, padding: BEZEL - 1, ...cornerStyle(corners(), BEZEL), borderWidth: 1, borderColor: keyboardShown() ? token("ring") : token("border-strong"), backgroundColor: token("device-bezel"),
                   boxShadow: keyboardShown() ? [{ x: 0, y: 0, blur: 0, spread: 2, color: token("ring") }] : [], transform: motion.transform, pointerEvents: turning() ? "none" : "auto", ...ease("fast", "colors") }}>
-                  <View testID="screen" style={{ flex: 1, minHeight: 0, position: "relative", borderRadius: 34, overflow: "hidden" }} />
+                  <View testID="screen" style={{ flex: 1, minHeight: 0, position: "relative", ...cornerStyle(corners()), overflow: "hidden" }} />
                   {/* 连上了但第一帧还没到（真机、MuMu 刚开机时要好几秒）：黑屏上说明在等，不挡点按 */}
                   <If when={state() === "connected" && shownIsLive() && !painted()}>
                     {/* 有底色：直接换设备时画布上还留着上一台的最后一帧 */}
-                    <View role="status" style={{ position: "absolute", top: BEZEL - 1, left: BEZEL - 1, right: BEZEL - 1, bottom: BEZEL - 1, pointerEvents: "none", alignItems: "center", justifyContent: "center", padding: SPACE.section, borderRadius: 34, backgroundColor: token("device-bezel") }}>
+                    <View role="status" style={{ position: "absolute", top: BEZEL - 1, left: BEZEL - 1, right: BEZEL - 1, bottom: BEZEL - 1, pointerEvents: "none", alignItems: "center", justifyContent: "center", padding: SPACE.section, ...cornerStyle(corners()), backgroundColor: token("device-bezel") }}>
                       <Text style={{ color: token("muted-foreground"), ...TYPE.body, textAlign: "center" }}>{t({ en: "Waiting for the screen…", zh: "正在等待画面…" })}</Text>
                     </View>
                   </If>
-                  <DropShade />
+                  <DropShade inset={BEZEL - 1} corners={corners} />
                 </View>
               </If>
               {/* 选中的不是画面上这台（没在运行、正在启动、正在切换）：盖住画面，说明它的状态 */}

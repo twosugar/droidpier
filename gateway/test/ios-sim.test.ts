@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { connectIosSim, createHelperParser, createIosSims, hasHomeButton, helperName, parseDeviceTypes, parseIosCatalog, parseLastUsedAt, parseSimctlList, IOS_SIM_CAPS, type HelperProcess } from "../src/ios-sim.ts";
+import { connectIosSim, createHelperParser, createIosSims, hasHomeButton, helperName, parseBundlePath, parseDeviceTypes, parseScreens, parseIosCatalog, parseLastUsedAt, parseSimctlList, IOS_SIM_CAPS, type HelperProcess } from "../src/ios-sim.ts";
 import type { IosSimInfo } from "../../shared/protocol.ts";
 import type { VideoPacket } from "../src/emulator.ts";
 
@@ -364,4 +364,29 @@ test("video 的 size：都给了尺寸时按最大的缩，有一个要原始尺
   assert.deepEqual(sizes(), [{ t: "size", width: 300, height: 650 }, { t: "size", width: 200, height: 430 }]);
   b();
   assert.deepEqual(sizes(), []);
+});
+
+test("parseBundlePath、parseScreens：找到机型目录；圆角从点换成像素，没写圆角的外接屏不要", () => {
+  const types = JSON.stringify({ devicetypes: [{ identifier: "x.iPhone-Duo", bundlePath: "/p/iPhone Duo.simdevicetype" }] });
+  assert.equal(parseBundlePath(types, "x.iPhone-Duo"), "/p/iPhone Duo.simdevicetype");
+  assert.equal(parseBundlePath(types, "x.iPhone-1"), undefined);
+  const caps = { capabilities: { displays: [
+    { width: 1398, height: 2034, scale: 3, cornerRadiusUL: 8, cornerRadiusUR: 59, cornerRadiusLL: 8, cornerRadiusLR: 59 },
+    { width: 720, height: 480, scale: 1 },
+  ] } };
+  assert.deepEqual(parseScreens(JSON.stringify(caps)), [{ width: 1398, height: 2034, corners: [24, 177, 177, 24] }]);
+  assert.deepEqual(parseScreens("{}"), []);
+});
+
+test("connectIosSim：按帧缓冲尺寸报现在这块屏的圆角，折叠机换屏时跟着换", async () => {
+  const h = fakeHelper();
+  const inner = { width: 2007, height: 2853, corners: [165, 165, 165, 165] as [number, number, number, number] };
+  const outer = { width: 1398, height: 2034, corners: [24, 177, 177, 24] as [number, number, number, number] };
+  const pending = connectIosSim(A, "iPhone Duo", deps(h, { screens: [outer, inner] }));
+  await new Promise((r) => setImmediate(r));
+  h.push(Buffer.concat([eventPkt({ t: "ready", width: 1398, height: 2034 }), videoPkt(2, 1398, 2034, [1])]));
+  const s = await pending;
+  assert.deepEqual(s.device, outer);
+  h.push(eventPkt({ t: "ready", width: 2007, height: 2853 }));
+  assert.deepEqual(s.device, inner);
 });

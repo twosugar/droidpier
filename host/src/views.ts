@@ -1,7 +1,7 @@
 // 分屏：页面上同时有几个设备画面，每个画面一个实例（host/src/main.ts 的 createView：自己的网关连接、画布、输入）。
 // 第一个是跟着网关当前设备走的（primary），设备列表、安装、更新这些全局的事只由它收；别的各固定看一台。
 // 页面的工具栏、H5 控制台、日志只对着选中的那个（active）：设备事件只放行它的，设备操作只交给它。
-import type { DeviceCaps, Rotation } from "../../shared/protocol.ts";
+import type { DeviceCaps, DeviceScreen, Rotation } from "../../shared/protocol.ts";
 
 /** 页面画一格要的信息。key 是这个实例的编号，画面放进 testID 为 screen-<key> 的占位 View；view 是固定看的设备，primary 为 null。 */
 export type ViewInfo = {
@@ -11,7 +11,7 @@ export type ViewInfo = {
   deviceId: string;
   kind: "emulator" | "phone";
   caps: DeviceCaps | null;
-  device: { width: number; height: number };
+  device: DeviceScreen;
   rotation: Rotation;
   painted: boolean;
   /** 网关支持分屏。页面只看 primary 的：别的画面刚建好、还没连上时不知道。 */

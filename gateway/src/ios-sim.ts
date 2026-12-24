@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DeviceCaps, IosCatalog, IosSimInfo, Rotation } from "../../shared/protocol.ts";
+import type { DeviceCaps, DeviceScreen, IosCatalog, IosSimInfo, Rotation } from "../../shared/protocol.ts";
 import type { DeviceSession, VideoPacket } from "./emulator.ts";
 import { iosKey, PASTE, type IosInput } from "./ios-keys.ts";
 import { TextError } from "../../shared/i18n.ts";
@@ -90,6 +90,20 @@ export function parseDeviceTypes(json: string): Map<string, string> {
   const devices = (JSON.parse(json) as { devices?: Record<string, Array<Record<string, unknown>>> }).devices ?? {};
   for (const list of Object.values(devices)) for (const d of list) if (typeof d.udid === "string" && typeof d.deviceTypeIdentifier === "string") out.set(d.udid, d.deviceTypeIdentifier);
   return out;
+}
+
+/** simctl list devicetypes -j → 这个机型的目录（.simdevicetype）。 */
+export function parseBundlePath(json: string, deviceType: string): string | undefined {
+  const types = (JSON.parse(json) as { devicetypes?: Array<{ identifier?: string; bundlePath?: string }> }).devicetypes ?? [];
+  return types.find((t) => t.identifier === deviceType)?.bundlePath;
+}
+
+/** 机型的 capabilities.plist（转成 JSON）→ 每块屏的尺寸和圆角，都换成像素；没写圆角的（外接屏）不要。 */
+export function parseScreens(json: string): DeviceScreen[] {
+  type Display = { width: number; height: number; scale: number; cornerRadiusUL?: number; cornerRadiusUR?: number; cornerRadiusLR?: number; cornerRadiusLL?: number };
+  const displays = (JSON.parse(json) as { capabilities?: { displays?: Display[] } }).capabilities?.displays ?? [];
+  return displays.flatMap(({ width, height, scale, cornerRadiusUL: ul, cornerRadiusUR: ur, cornerRadiusLR: lr, cornerRadiusLL: ll }) =>
+    ul === undefined || ur === undefined || lr === undefined || ll === undefined ? [] : [{ width, height, corners: [ul * scale, ur * scale, lr * scale, ll * scale] }]);
 }
 
 /** 这个机型有没有实体 Home 键：iPhone SE 和 iPhone 8 及更早、iPad 第 9 代及更早的普通款；别的都是全面屏。 */
@@ -226,6 +240,8 @@ export type IosSimDeps = {
   firstFrameMs?: number;
   /** 机型有实体 Home 键（hasHomeButton）：主页、多任务按 Home 键，否则用底边上滑手势。 */
   homeButton?: boolean;
+  /** 机型的每块屏（parseScreens）：按帧缓冲的尺寸找到现在这块，圆角报给页面。 */
+  screens?: DeviceScreen[];
   log?(s: string): void;
 };
 
@@ -381,7 +397,7 @@ export async function connectIosSim(udid: string, name: string, deps: IosSimDeps
         const r = e.rotation ?? 0;
         orient ??= e.hinge === true ? 0 : r / 90;
         const changed = r !== session.rotation || e.width !== session.device.width || e.height !== session.device.height;
-        session.device = { width: e.width, height: e.height };
+        session.device = deps.screens?.find((s) => s.width === e.width && s.height === e.height) ?? { width: e.width, height: e.height };
         session.rotation = r;
         // 方向变了，或者折叠机换到另一块屏（尺寸变了）：网关重发方向，尺寸变了时连 ready 一起（server.ts 的 watch）
         if (changed) for (const cb of rotationCbs) cb(r);
@@ -436,6 +452,13 @@ export const run = (cmd: string, args: string[], timeout: number) =>
 
 /** xcrun simctl <args>。 */
 export const simctl = (args: string[]) => run("/usr/bin/xcrun", ["simctl", ...args], 60_000);
+
+/** 这个机型的每块屏，读 Xcode 装的机型文件。 */
+export async function readScreens(deviceType: string): Promise<DeviceScreen[]> {
+  const bundle = parseBundlePath(await simctl(["list", "devicetypes", "-j"]), deviceType);
+  if (!bundle) return [];
+  return parseScreens(await run("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(bundle, "Contents/Resources/capabilities.plist")], 10_000));
+}
 
 /** 一台模拟器的截图、剪贴板（simctl io screenshot / pbcopy / pbpaste）。 */
 export function simctlDeviceOps(udid: string): Pick<IosSimDeps, "screenshot" | "setClipboard" | "getClipboard"> {

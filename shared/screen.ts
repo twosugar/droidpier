@@ -1,4 +1,4 @@
-import type { Rotation } from "./protocol.ts";
+import type { Corners, DeviceScreen, Rotation } from "./protocol.ts";
 
 type Size = { width: number; height: number };
 
@@ -22,6 +22,16 @@ export function deviceFrame(box: Size, device: Size, rotation: Rotation, bezel: 
   const inner = fitSize({ width: box.width - 2 * bezel, height: box.height - 2 * bezel }, device, rotation);
   if (!inner.width || !inner.height) return { width: 0, height: 0 };
   return { width: Math.round(inner.width * zoom) + 2 * bezel, height: Math.round(inner.height * zoom) + 2 * bezel };
+}
+
+/** 屏幕画成 width 宽（转过之后的宽）时四角的圆角，从画面的左上角起顺时针；设备没报圆角时是 null。 */
+export function screenCorners(device: DeviceScreen, rotation: Rotation, width: number): Corners | null {
+  const c = device.corners;
+  if (!c) return null;
+  const scale = width / (rotation % 180 ? device.height : device.width);
+  // 画面顺时针转 90 度后，左上角是原来的左下角
+  const at = (i: number) => c[(i + 4 - rotation / 90) % 4] * scale;
+  return [at(0), at(1), at(2), at(3)];
 }
 
 /** 帧从模拟器产生到现在过了多少毫秒。tsMs 是 u32 毫秒（会回绕）；本机时钟略慢于帧时间戳时返回 0。 */

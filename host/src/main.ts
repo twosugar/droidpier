@@ -22,7 +22,7 @@ import { registerTools, type ToolDeps } from "./webmcp.ts";
 import { createViews, type View } from "./views.ts";
 import { gatewayBanner, gatewayBelow, shouldRequestUpdate, timeoutText, tooOldText, type GatewayBanner, type GatewayInfo, type UpdateReport } from "./gateway-update.ts";
 import type { LogFilter } from "../../shared/logcat.ts";
-import { type IosSimInfo, isIosSimUdid, type MumuInfo, GATEWAY_LEVEL, INSTALL_IDS, installCmd, type AvdCatalog, type AvdInfo, type ClientMsg, type EnvItemId, type EnvReport, type HighlightBox, type InstallProgress, type DeviceCaps, type Licence, type Rotation } from "../../shared/protocol.ts";
+import { type IosSimInfo, isIosSimUdid, type MumuInfo, GATEWAY_LEVEL, INSTALL_IDS, installCmd, type AvdCatalog, type AvdInfo, type ClientMsg, type EnvItemId, type EnvReport, type HighlightBox, type InstallProgress, type DeviceCaps, type DeviceScreen, type Licence, type Rotation } from "../../shared/protocol.ts";
 
 // 从这个功能级别起网关一定认 renameAvd、deleteAvd（shared/protocol.ts 的 GATEWAY_LEVEL）
 const AVD_EDIT_LEVEL = 1;
@@ -159,7 +159,7 @@ function createView(player: Player, shared: Shared, view: string | null, activat
   let rotation: Rotation = 0;
   // DevTools 的选择元素模式开着、网关知道页面位置（见下面的 setInspect）
   let inspecting = false;
-  let device = { width: 0, height: 0 };
+  let device: DeviceScreen = { width: 0, height: 0 };
   let serial = 0;
   // 设备身份：真机的 serial 是 0，页面要按 deviceId 认设备；kind / caps 决定画面通路和能用的按钮
   let deviceId = "";

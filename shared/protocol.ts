@@ -22,8 +22,9 @@ export const PROTOCOL_VERSION = 1;
  * 11：iOS 模拟器能旋转（caps.rotate），折叠机能开合铰链（caps.hinge、hinge 消息）。
  * 12：nshApps / nshOpen（App 里的 nsh 页面，可连本机 nsh dev）；日志过滤条件的 tag。
  * 13：hello 的 view：这条连接只看这一台设备，不跟着当前设备切换（分屏）；select 消息。
+ * 14：ready 的 device.corners（iOS 模拟器屏幕的真实圆角）。
  */
-export const GATEWAY_LEVEL = 13;
+export const GATEWAY_LEVEL = 14;
 
 /** logcatRead 一次最多要多少行（WebMCP 的 droidpier_read_logcat）。 */
 export const LOGCAT_READ_MAX = 1000;
@@ -429,10 +430,16 @@ export type ClientMsg =
   /** 页面放弃了这个文件（读文件失败、等不到确认、文件变了）：网关删掉临时文件、让出位置。 */
   | { t: "uploadCancel"; id: number };
 
+/** 屏幕四角的圆角半径：左上、右上、右下、左下。 */
+export type Corners = [number, number, number, number];
+
+/** 设备的屏幕：竖屏时的像素尺寸；corners 是同一方向上的圆角（像素），只有 iOS 模拟器有，不知道时不发。 */
+export type DeviceScreen = { width: number; height: number; corners?: Corners };
+
 /** 服务端发给客户端的消息。 */
 export type ServerMsg =
   /** serial：当前会话的模拟器串口号，对应 AvdInfo.serial。deviceId：adb 里的设备名（emulator-5554、真机序列号），旧网关不发。 */
-  | { t: "ready"; version: number; device: { width: number; height: number }; serial: number; deviceId?: string; kind?: "emulator" | "phone"; caps?: DeviceCaps }
+  | { t: "ready"; version: number; device: DeviceScreen; serial: number; deviceId?: string; kind?: "emulator" | "phone"; caps?: DeviceCaps }
   /** rebooting：模拟器系统正在重启，结束后回到 connected。phone-closed：真机断开了（拔线、取消授权），插回后网关会自动重连。 */
   | { t: "status"; state: "connected" | "no-emulator" | "emulator-closed" | "phone-closed" | "booting" | "rebooting" }
   | { t: "avds"; list: AvdInfo[] }

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pidAlive, type Running } from "./discovery.ts";
 import { loadController } from "./sdk.ts";
 import { adb, emulatorId } from "./adb.ts";
-import type { DeviceCaps, FrameHeader, RotateDir, Rotation } from "../../shared/protocol.ts";
+import type { DeviceCaps, DeviceScreen, FrameHeader, RotateDir, Rotation } from "../../shared/protocol.ts";
 import { TextError } from "../../shared/i18n.ts";
 
 type Size = { width: number; height: number };
@@ -27,7 +27,7 @@ export interface EmulatorSession {
   video?(onPacket: (p: VideoPacket) => void, size?: Size): () => void;
   /** 只有真机有：请服务端重新发配置包和关键帧。 */
   requestKeyFrame?(): void;
-  device: Size;
+  device: DeviceScreen;
   /** 设备 id：adb 里的设备名，模拟器是 emulator-<serial>。 */
   id: string;
   /** 控制台端口，只有模拟器有。 */
