@@ -5,6 +5,7 @@ import { findRunning } from "../src/discovery.ts";
 import { connectEmulator, type EmulatorSession } from "../src/emulator.ts";
 import { loadController } from "../src/sdk.ts";
 import { adbPath } from "../src/platform.ts";
+import { decodeFrameHeader, FRAME_HEADER_BYTES, type FrameHeader } from "../../shared/protocol.ts";
 
 const skip = process.env.EMU_IT !== "1" && "需要真模拟器，设置 EMU_IT=1 运行";
 // 设备内复制会被网关广播给所有连着这台模拟器的页面（比如用户开着的 7300），页面有焦点时会写进电脑剪贴板，
@@ -31,13 +32,13 @@ test("connectEmulator 读到 device 1080x2340", { skip }, () => {
   assert.deepEqual(session.device, { width: 1080, height: 2340 });
 });
 
-test("frames 在 sendKey GoHome 之后 2s 内至少回调 1 次，且 header 的宽高等于请求的尺寸", { skip }, async () => {
+test("frames 在 sendKey GoHome 之后 2s 内至少回调 1 次，header 的宽高等于请求的尺寸，消息是帧头加一整幅画面", { skip }, async () => {
   const size = { width: 540, height: 1170 };
-  let first: { width: number; height: number; len: number } | undefined;
+  let first: { width: number; height: number; len: number; head: FrameHeader; lit: boolean } | undefined;
   const got = new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("2s 内没有收到帧")), 2000);
-    const cancel = session.frames(size, (h, data) => {
-      first ??= { width: h.width, height: h.height, len: data.length };
+    const cancel = session.frames(size, (h, msg) => {
+      first ??= { width: h.width, height: h.height, len: msg.length, head: decodeFrameHeader(msg), lit: msg.subarray(FRAME_HEADER_BYTES).some((b) => b !== 0) };
       clearTimeout(timer);
       cancel();
       resolve();
@@ -46,7 +47,11 @@ test("frames 在 sendKey GoHome 之后 2s 内至少回调 1 次，且 header 的
   await new Promise((r) => setTimeout(r, 200));
   await session.key("GoHome", "keypress");
   await got;
-  assert.deepEqual(first, { width: 540, height: 1170, len: 540 * 1170 * 4 });
+  assert.ok(first);
+  assert.deepEqual({ width: first.width, height: first.height, len: first.len }, { width: 540, height: 1170, len: FRAME_HEADER_BYTES + 540 * 1170 * 4 });
+  assert.deepEqual([first.head.width, first.head.height], [540, 1170]);
+  // 主屏不是全黑的：像素确实读进来了
+  assert.equal(first.lit, true);
 });
 
 test("text('中文 ab') 之后用 getClipboard 读回的文本相同", { skip }, async (t) => {
