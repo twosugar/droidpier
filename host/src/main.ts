@@ -11,7 +11,7 @@ import { createWheelDrag } from "./wheel-drag.ts";
 import { isDevtoolsSrc } from "./devtools-src.ts";
 import { gatewayAnswers, gatewayPort, isLoopbackHost, isSupportedBrowser, parsePort, siteOrigin, type LocalPermission } from "./launch.ts";
 import { createRenderer } from "./renderer.ts";
-import { createVideoPipe, webCodecsDecoder } from "./video.ts";
+import { createRestartLimiter, createVideoPipe, webCodecsDecoder } from "./video.ts";
 import { createUploads } from "./uploads.ts";
 import { filesFromDrop, type DropEntry } from "./drop-entries.ts";
 import { parseZoom, ZOOM_STEPS } from "../../shared/zoom.ts";
@@ -271,19 +271,21 @@ function createView(player: Player, shared: Shared, view: string | null, activat
   });
   // 真机的 H.264：解码后的 VideoFrame 交给同一个渲染器
   // 解码器出错、积压丢过帧时让网关重发配置包和关键帧（pause + resume 会重新订阅）；2 秒内最多一次，免得坏流来回重试
-  let lastRestart = 0;
+  const restartVideo = createRestartLimiter({
+    gapMs: 2000,
+    send: () => {
+      // 页面在后台时已经让网关停推了，这里的 resume 会把推流又打开；回到前台时本来就会 resume、重新要关键帧
+      if (inBackground()) return;
+      conn.send({ t: "pause" });
+      conn.send({ t: "resume" });
+    },
+  });
   const video = createVideoPipe({
     makeDecoder: (codec, onError) => webCodecsDecoder(codec, (f) => renderer.putVideoFrame(f), (e) => {
       console.warn(`[emu] 视频解码出错：${e.message}`);
       onError();
     }),
-    requestRestart: () => {
-      // 页面在后台时已经让网关停推了，这里的 resume 会把推流又打开；回到前台时本来就会 resume、重新要关键帧
-      if (inBackground() || Date.now() - lastRestart < 2000) return;
-      lastRestart = Date.now();
-      conn.send({ t: "pause" });
-      conn.send({ t: "resume" });
-    },
+    requestRestart: restartVideo,
   });
   // 页面没焦点等情况下写不进系统剪贴板，交给 TSX 显示提示条，用户点一下再写；text 为 null 时收起
   const clipSync = createClipSync(

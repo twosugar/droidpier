@@ -4,6 +4,8 @@ import type { VideoPacket } from "./emulator.ts";
 
 /** WebSocket 积压超过这么多就丢帧重来（2026-11-13 原型用的阈值，USB 真机 1920 长边下够用）。 */
 const LIMIT_BYTES = 4 * 2 ** 20;
+/** 请求来的关键帧也被积压丢掉之后，隔这么久看一次积压清了没有。 */
+const RETRY_MS = 50;
 
 export function createVideoSender(o: { send(buf: Buffer): void; buffered(): number; requestKey(): void; limitBytes?: number }) {
   const limit = o.limitBytes ?? LIMIT_BYTES;
@@ -11,6 +13,18 @@ export function createVideoSender(o: { send(buf: Buffer): void; buffered(): numb
   let waitingKey = true;
   // 积压时请求来的关键帧多半也落在积压里被丢了：积压清掉后要再请求一次，否则一直等到手机自己出关键帧
   let needKey = false;
+  // 不能只等下一个包来了再请求：iOS 模拟器画面不动就不出包，页面会一直停在旧画面上。所以定时看，积压清了就请求
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  const retry = () => {
+    retryTimer = undefined;
+    if (!needKey) return;
+    if (o.buffered() > limit) {
+      retryTimer = setTimeout(retry, RETRY_MS);
+      return;
+    }
+    needKey = false;
+    o.requestKey();
+  };
   let seq = 0;
   let dropped = 0;
   const send = (p: VideoPacket) => {
@@ -26,7 +40,10 @@ export function createVideoSender(o: { send(buf: Buffer): void; buffered(): numb
         if (!waitingKey) {
           waitingKey = true;
           o.requestKey();
-        } else if (p.key) needKey = true;
+        } else if (p.key) {
+          needKey = true;
+          retryTimer ??= setTimeout(retry, RETRY_MS);
+        }
         return;
       }
       if (needKey) {
@@ -44,6 +61,12 @@ export function createVideoSender(o: { send(buf: Buffer): void; buffered(): numb
     reset() {
       waitingKey = true;
       o.requestKey();
+    },
+    /** 不再发了（取消订阅）：停掉还在等积压清掉的定时器。 */
+    close() {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      needKey = false;
     },
     dropped: () => dropped,
   };
