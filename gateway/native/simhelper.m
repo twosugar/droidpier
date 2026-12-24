@@ -9,11 +9,12 @@
 //   类型 2 事件：UTF-8 JSON，{"t":"ready","width":..,"height":..,"rotation":..,"rotate":bool,"hinge":bool} 或 {"t":"error","message":..}
 //   （rotate：能转设备朝向；hinge：是折叠机、能开合铰链）
 // stdin：一行一个 JSON 命令。{"t":"touch","x":..,"y":..,"down":true|false,"edge":0..4}（帧缓冲像素；edge 是从哪条屏幕边缘
-//   开始的系统手势，3 是底边：全面屏的回主屏、多任务要带上它，系统才认，2026-11-22 iOS 18.3 实测）、{"t":"keyframe"}、
+//   开始的系统手势，3 是底边：全面屏的回主屏、多任务要带上它，系统才认，2026-11-22 iOS 18.3 实测）、
 //   {"t":"button","source":..,"down":..}（硬件按键，source 见 gateway/src/ios-keys.ts）、{"t":"hidkey","usage":..,"down":..}（键盘，USB HID 键码）、
 //   {"t":"hinge","angle":0..180}（折叠机的铰链角度，0 合上、180 展开）、{"t":"orient","value":"portrait"|"landscape-right"|"pud"|"landscape-left"}（设备朝向）、
-//   {"t":"size","width":..,"height":..}（视频不用比这更大，按比例缩小了再编码；0 是原始尺寸）、
-//   {"t":"watch","on":true|false}（有没有人看：没有时不编码，尺寸、方向变了照样报 ready；再打开时先出一个关键帧）
+//   {"t":"video","on":true|false,"width":..,"height":..,"key":true|false}（要什么样的视频，一条说全：on 是有没有人看，没有时不编码，
+//   尺寸、方向变了照样报 ready，再打开时从配置包和关键帧开始；width、height 是视频不用比这更大，按比例缩小了再编码，0 是原始尺寸；
+//   key 是马上出一遍配置包和关键帧。一条命令最多出一帧）
 // stdin 关闭即退出。
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -702,24 +703,19 @@ int main(int argc, char **argv) {
             if (deviceMotion) vendorSend(@"orientation-picker-control", @"enum", value);
             else purpleOrient(purple);
           });
-        } else if ([t isEqual:@"size"]) {
+        } else if ([t isEqual:@"video"]) {
+          BOOL on = [m[@"on"] boolValue], key = [m[@"key"] boolValue];
           size_t mw = [m[@"width"] unsignedIntValue], mh = [m[@"height"] unsignedIntValue];
           dispatch_async(encodeQ, ^{
-            if (mw == maxW && mh == maxH) return;
+            BOOL resumed = on && !watching, resized = mw != maxW || mh != maxH;
+            watching = on;
             maxW = mw;
             maxH = mh;
-            encodeCurrent();
+            if (!on) return;
+            // 停下期间的画面都没编，新来的页面手上也没有前面的帧：从配置包和关键帧重新开始
+            if (key || resumed) { forceKey = YES; lastConfig = nil; }
+            if (key || resumed || resized) encodeCurrent();
           });
-        } else if ([t isEqual:@"watch"]) {
-          BOOL on = [m[@"on"] boolValue];
-          dispatch_async(encodeQ, ^{
-            if (on == watching) return;
-            watching = on;
-            // 停下期间的画面都没编：从一个关键帧重新开始
-            if (on) { forceKey = YES; lastConfig = nil; encodeCurrent(); }
-          });
-        } else if ([t isEqual:@"keyframe"]) {
-          dispatch_async(encodeQ, ^{ forceKey = YES; lastConfig = nil; encodeCurrent(); });
         }
       }
       dispatch_sync(outQ, ^{});

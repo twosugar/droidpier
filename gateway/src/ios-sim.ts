@@ -314,24 +314,30 @@ export async function connectIosSim(udid: string, name: string, deps: IosSimDeps
 
   // 分屏时几台一起编码，按格子的大小缩小了再编（1206x2622 每帧约 10 ms，736x1598 约 4 ms，2026-12-23 M4 实测）。
   // 没有订阅者时小程序不编码：模拟器画面在动、页面却在后台或关了的时候，不占编码器和 CPU。
-  // 小程序启动时是开着的，connect 要等它的第一个关键帧
-  let watching = true;
-  const syncWatch = () => {
-    const on = subs.size > 0;
-    if (on === watching) return;
-    watching = on;
-    cmd({ t: "watch", on });
-  };
-  // 有一个订阅者要原始尺寸就不缩；0 是不缩
-  let sentSize = "0x0";
-  const syncSize = () => {
-    if (subs.size === 0) return;
-    const want = [...subs.values()];
-    const max = (k: "width" | "height") => (want.some((s) => s === null) ? 0 : Math.max(...want.map((s) => Math.round(s![k]))));
-    const [width, height] = [max("width"), max("height")];
-    if (`${width}x${height}` === sentSize) return;
-    sentSize = `${width}x${height}`;
-    cmd({ t: "size", width, height });
+  // 小程序启动时是开着的、不缩，connect 要等它的第一个关键帧
+  let sent = { on: true, width: 0, height: 0 };
+  let wantKey = false;
+  let syncQueued = false;
+  // 同一轮里的变化合成一条命令。页面重新订阅（回到前台、改了大小、切设备）时是退订、订阅、要关键帧连着来，
+  // 分开发的话小程序各出一遍配置包和关键帧，页面跟着重建几次解码器
+  // （2026-12-24 实测 402x874：2–3 个关键帧，每个 42–62 KB；合成一条后 1 个）
+  const syncVideo = () => {
+    if (syncQueued) return;
+    syncQueued = true;
+    queueMicrotask(() => {
+      syncQueued = false;
+      const want = [...subs.values()];
+      const on = want.length > 0;
+      // 有一个订阅者要原始尺寸就不缩；0 是不缩。没人看时尺寸不动：下一个订阅者多半还是这么大
+      const max = (k: "width" | "height") => (want.some((s) => s === null) ? 0 : Math.max(...want.map((s) => Math.round(s![k]))));
+      const next = on ? { on, width: max("width"), height: max("height") } : { ...sent, on };
+      // 没人看时不用出关键帧：下一个订阅者来的时候小程序自己从关键帧开始
+      const key = wantKey && on;
+      wantKey = false;
+      if (!key && next.on === sent.on && next.width === sent.width && next.height === sent.height) return;
+      sent = next;
+      cmd({ t: "video", ...next, key });
+    });
   };
 
   const session: DeviceSession = {
@@ -347,16 +353,17 @@ export async function connectIosSim(udid: string, name: string, deps: IosSimDeps
     frames: () => () => {},
     video(onPacket, size) {
       subs.set(onPacket, size ?? null);
-      syncWatch();
-      syncSize();
+      syncVideo();
       if (lastConfig) onPacket(lastConfig);
       return () => {
         subs.delete(onPacket);
-        syncWatch();
-        syncSize();
+        syncVideo();
       };
     },
-    requestKeyFrame: () => cmd({ t: "keyframe" }),
+    requestKeyFrame: () => {
+      wantKey = true;
+      syncVideo();
+    },
     // 页面给的是竖屏面板像素，就是帧缓冲像素（device 取自帧缓冲尺寸），小程序直接用
     async touch(x, y, down) {
       cmd({ t: "touch", x, y, down });
@@ -440,7 +447,7 @@ export async function connectIosSim(udid: string, name: string, deps: IosSimDeps
     failStart = (e) => done(e);
   });
   // 连上了还没人看（页面在后台、只有 AI 客户端连着）：先停下
-  syncWatch();
+  syncVideo();
   return session;
 }
 
