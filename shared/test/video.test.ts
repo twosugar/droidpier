@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { codecFromSps, createVideoPipe } from "../../host/src/video.ts";
+import { codecFromSps, createVideoPipe, withoutReorder } from "../../host/src/video.ts";
 import type { VideoHeader } from "../protocol.ts";
 
 // 原型在 SM-G9910 上解出来的 codec 是 avc1.64002a：SPS 的 profile 0x64、constraint 0x00、level 0x2a
@@ -144,4 +144,31 @@ test("createVideoPipe：积压丢帧后请求重来，直到等来关键帧；�
   pipe.push(h(7, "key"), new Uint8Array([0x65]));
   pipe.push(h(8, "delta"), delta);
   assert.equal(restarts, 2);
+});
+
+const bytes = (hex: string) => new Uint8Array(Buffer.from(hex, "hex"));
+// iPhone 18 Pro（iOS 27.0）模拟器的配置包：SPS 不带 VUI
+const SIM_CONFIG = "0000000127640032ac56804c0149e6a40000000128ee3cb0";
+
+test("withoutReorder：没有 VUI 的 SPS 补上不用重排的声明，PPS 不动；再过一遍不变", () => {
+  const out = withoutReorder(bytes(SIM_CONFIG));
+  assert.equal(Buffer.from(out).toString("hex"), "0000000127640032ac56804c0149e6a8078442350000000128ee3cb0");
+  assert.deepEqual(withoutReorder(out), out);
+});
+
+test("withoutReorder：3 字节起始码、没有 PPS 也认", () => {
+  const out = Buffer.from(withoutReorder(bytes("00000127640032ac56804c0149e6a4"))).toString("hex");
+  assert.ok("0000000127640032ac56804c0149e6a8078442350000000128ee3cb0".startsWith(`00${out}`));
+});
+
+test("withoutReorder：截断的 SPS、没有 SPS 的包原样返回", () => {
+  for (const c of [SPS, SPS_LANDSCAPE, bytes("0000000127640032ac56"), bytes("0000000128ee3cb0"), new Uint8Array(0)]) assert.equal(withoutReorder(c), c);
+});
+
+test("createVideoPipe：关键帧前拼的是补过声明的配置包", () => {
+  const { pipe, made } = fakeDecoders();
+  pipe.push(h(0, "config"), bytes(SIM_CONFIG));
+  pipe.push(h(1, "key"), new Uint8Array([0x65]));
+  assert.equal(made[0].codec, "avc1.640032");
+  assert.deepEqual(made[0].decoded, [[true, [...withoutReorder(bytes(SIM_CONFIG)), 0x65]]]);
 });
