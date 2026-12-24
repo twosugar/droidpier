@@ -161,6 +161,9 @@ function fakeHelper() {
   return { p, writes, push: (b: Buffer) => data(b), exit: (c: number | null) => exit(c), killed: () => killed };
 }
 
+/** 等这一轮排着的事做完：画面命令是攒到这一轮末尾才发的。 */
+const tick = () => new Promise<void>((r) => setImmediate(r));
+
 const deps = (h: ReturnType<typeof fakeHelper>, more = {}) => ({
   spawnHelper: async () => h.p,
   screenshot: async () => Buffer.from("png"),
@@ -183,9 +186,13 @@ test("connectIosSim：等到第一个关键帧才连上，尺寸取自小程序�
   const got: VideoPacket[] = [];
   s.video!((p) => got.push(p));
   assert.deepEqual(got.map((p) => p.config), [true]);
-  await s.touch(10, 20, true);
   s.requestKeyFrame!();
-  assert.deepEqual(h.writes.map((l) => JSON.parse(l)), [{ t: "watch", on: false }, { t: "watch", on: true }, { t: "touch", x: 10, y: 20, down: true }, { t: "keyframe" }]);
+  await s.touch(10, 20, true);
+  assert.deepEqual(h.writes.map((l) => JSON.parse(l)), [
+    { t: "video", on: false, width: 0, height: 0, key: false },
+    { t: "touch", x: 10, y: 20, down: true },
+    { t: "video", on: true, width: 0, height: 0, key: true },
+  ]);
   h.writes.length = 0;
   await s.key("Enter", "keydown");
   assert.deepEqual(h.writes.map((l) => JSON.parse(l)), [{ t: "hidkey", usage: 0x28, down: true }]);
@@ -309,7 +316,7 @@ test("connectIosSim：小程序报能转、有铰链时 caps 跟着改；rotate 
   await s.rotate("left");
   await s.rotate("left");
   await s.hinge!(0);
-  assert.deepEqual(h.writes.map((l) => JSON.parse(l)).filter((m) => m.t !== "watch"), [
+  assert.deepEqual(h.writes.map((l) => JSON.parse(l)).filter((m) => m.t !== "video"), [
     { t: "orient", value: "landscape-right" },
     { t: "orient", value: "pud" },
     { t: "orient", value: "landscape-right" },
@@ -328,7 +335,7 @@ test("connectIosSim：小程序没报能转（旧小程序、不支持的系统�
   assert.deepEqual(s.caps, IOS_SIM_CAPS);
   await assert.rejects(s.rotate("right"), /暂不支持/);
   await assert.rejects(s.hinge!(90), /暂不支持/);
-  assert.deepEqual(h.writes.map((l) => JSON.parse(l).t), ["watch"]);
+  assert.deepEqual(h.writes.map((l) => JSON.parse(l).t), ["video"]);
 });
 
 test("connectIosSim：连上时界面已经横着的 iPhone 从这个朝向接着转；折叠机不猜，从竖的开始", async () => {
@@ -353,18 +360,56 @@ test("video 的 size：都给了尺寸时按最大的缩，有一个要原始尺
   await new Promise((r) => setImmediate(r));
   h.push(Buffer.concat([eventPkt({ t: "ready", width: 828, height: 1792 }), videoPkt(1, 828, 1792, [1]), videoPkt(2, 828, 1792, [2])]));
   const s = await pending;
-  const sizes = () => h.writes.splice(0).map((l) => JSON.parse(l)).filter((m) => m.t === "size");
+  const sizes = async () => {
+    await tick();
+    return h.writes.splice(0).map((l) => JSON.parse(l)).filter((m) => m.t === "video" && m.on).map((m) => `${m.width}x${m.height}`);
+  };
+  await sizes();
   const a = s.video!(() => {}, { width: 300, height: 650 });
-  assert.deepEqual(sizes(), [{ t: "size", width: 300, height: 650 }]);
+  assert.deepEqual(await sizes(), ["300x650"]);
   const b = s.video!(() => {}, { width: 200, height: 430 });
-  assert.deepEqual(sizes(), []);
+  assert.deepEqual(await sizes(), []);
   const c = s.video!(() => {});
-  assert.deepEqual(sizes(), [{ t: "size", width: 0, height: 0 }]);
+  assert.deepEqual(await sizes(), ["0x0"]);
   c();
+  assert.deepEqual(await sizes(), ["300x650"]);
   a();
-  assert.deepEqual(sizes(), [{ t: "size", width: 300, height: 650 }, { t: "size", width: 200, height: 430 }]);
+  assert.deepEqual(await sizes(), ["200x430"]);
   b();
-  assert.deepEqual(sizes(), []);
+  assert.deepEqual(await sizes(), []);
+});
+
+test("重新订阅（退订、订阅、要关键帧连着来）只给小程序一条命令：一遍配置包、一个关键帧", async () => {
+  const h = fakeHelper();
+  const pending = connectIosSim(A, "iPhone 11", deps(h));
+  await tick();
+  h.push(Buffer.concat([eventPkt({ t: "ready", width: 828, height: 1792 }), videoPkt(1, 828, 1792, [1]), videoPkt(2, 828, 1792, [2])]));
+  const s = await pending;
+  const cmds = async () => {
+    await tick();
+    return h.writes.splice(0).map((l) => JSON.parse(l));
+  };
+  let stop = s.video!(() => {}, { width: 300, height: 650 });
+  s.requestKeyFrame!();
+  assert.deepEqual((await cmds()).at(-1), { t: "video", on: true, width: 300, height: 650, key: true });
+  // 回到前台：大小没变
+  stop();
+  stop = s.video!(() => {}, { width: 300, height: 650 });
+  s.requestKeyFrame!();
+  assert.deepEqual(await cmds(), [{ t: "video", on: true, width: 300, height: 650, key: true }]);
+  // 改了窗口大小
+  stop();
+  stop = s.video!(() => {}, { width: 200, height: 430 });
+  s.requestKeyFrame!();
+  assert.deepEqual(await cmds(), [{ t: "video", on: true, width: 200, height: 430, key: true }]);
+  // 发送积压时单独要关键帧
+  s.requestKeyFrame!();
+  s.requestKeyFrame!();
+  assert.deepEqual(await cmds(), [{ t: "video", on: true, width: 200, height: 430, key: true }]);
+  // 没人看了再要关键帧：只停下，不出帧
+  stop();
+  s.requestKeyFrame!();
+  assert.deepEqual(await cmds(), [{ t: "video", on: false, width: 200, height: 430, key: false }]);
 });
 
 test("parseBundlePath、parseScreens：找到机型目录；圆角从点换成像素，没写圆角的外接屏不要", () => {
@@ -398,13 +443,16 @@ test("没有订阅者时让小程序停下编码：连上后没人看就停，�
   await new Promise((r) => setImmediate(r));
   h.push(Buffer.concat([eventPkt({ t: "ready", width: 828, height: 1792 }), videoPkt(1, 828, 1792, [1]), videoPkt(2, 828, 1792, [2])]));
   const s = await pending;
-  const watches = () => h.writes.splice(0).map((l) => JSON.parse(l)).filter((m) => m.t === "watch").map((m) => m.on);
-  assert.deepEqual(watches(), [false]);
+  const watches = async () => {
+    await tick();
+    return h.writes.splice(0).map((l) => JSON.parse(l)).filter((m) => m.t === "video").map((m) => m.on);
+  };
+  assert.deepEqual(await watches(), [false]);
   const a = s.video!(() => {});
   const b = s.video!(() => {});
-  assert.deepEqual(watches(), [true]);
+  assert.deepEqual(await watches(), [true]);
   a();
-  assert.deepEqual(watches(), []);
+  assert.deepEqual(await watches(), []);
   b();
-  assert.deepEqual(watches(), [false]);
+  assert.deepEqual(await watches(), [false]);
 });
