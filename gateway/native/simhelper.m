@@ -25,6 +25,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <xpc/xpc.h>
 #import <IOKit/IOCFSerialize.h>
 
@@ -164,8 +165,10 @@ static void createEncoder(void) {
   VTSessionSetProperty(encoder, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFTypeRef)@(INT32_MAX));
 }
 
-// 帧回调和 keyframe 命令都在 encodeQ 上跑，encoder / forceKey 只在这里改；fbWidth / fbHeight 也在这里写，inputQ 只读
+// 编码和 keyframe 命令都在 encodeQ 上跑，encoder / forceKey 只在这里改；fbWidth / fbHeight 也在这里写，inputQ 只读
 static dispatch_queue_t encodeQ;
+// 帧回调在 frameQ 上，只记一下「这块屏有新帧」（见 main 里的 pending），编码排到 encodeQ 上
+static dispatch_queue_t frameQ;
 static int64_t pts;
 
 // 帧缓冲是不是全黑：隔 16 个像素取一个点看 RGB。灭着的屏是纯黑；点亮的屏至少有状态栏的白字
@@ -592,6 +595,7 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     outQ = dispatch_queue_create("out", DISPATCH_QUEUE_SERIAL);
     encodeQ = dispatch_queue_create("encode", DISPATCH_QUEUE_SERIAL);
+    frameQ = dispatch_queue_create("frame", DISPATCH_QUEUE_SERIAL);
     inputQ = dispatch_queue_create("input", DISPATCH_QUEUE_SERIAL);
     if (argc < 3) fail(@"用法：simhelper <Developer 目录> <UDID>");
     NSString *dev = @(argv[1]);
@@ -644,10 +648,16 @@ int main(int argc, char **argv) {
         sel_registerName("initWithDevice:sessionResetQueue:error:sessionResetHandler:"), device, inputQ, &e, ^{ touching = NO; });
     if (!hidClient) fail([NSString stringWithFormat:@"连不上模拟器的触摸输入：%@", e.localizedDescription]);
 
+    // 每块屏最多排一次编码。模拟器每画一帧回调一次，编码跟不上（机器忙、一帧编得比 16.7 ms 久）时直接排到 encodeQ 上会越排越多；
+    // 而每次编的都是帧缓冲当时的画面，排着的那些只是把同一个画面再编几遍，画面停下后还要补编很久（2026-12-24 实测，
+    // 每帧多睡 30 ms：1 秒的动画出了 63 帧、2.8–3.0 秒才出完；只排一次后 23 帧、1 秒出完）。
+    // 编之前先清标记，其后来的帧会再排一次，最后一帧不会丢
+    atomic_bool *pending = calloc(screens.count, sizeof(atomic_bool));
     for (NSUInteger i = 0; i < screens.count; i++) {
       id desc = screens[i];
-      // 回调都在 encodeQ 上，screenPort 只在这里换。熄灭的屏可能还补一帧全黑，不换过去
-      void (^frame)(void) = ^{
+      // screenPort 只在 encodeQ 上换。熄灭的屏可能还补一帧全黑，不换过去
+      void (^encode)(void) = ^{
+        atomic_store(&pending[i], false);
         if (desc != screenPort) {
           if (surfaceBlank((__bridge IOSurfaceRef)CALL(desc, "framebufferSurface"))) return;
           screenPort = desc;
@@ -656,14 +666,19 @@ int main(int argc, char **argv) {
         }
         encodeCurrent();
       };
+      void (^frame)(void) = ^{
+        if (!atomic_exchange(&pending[i], true)) dispatch_async(encodeQ, encode);
+      };
       // 界面方向变了（开合铰链）：重读方向，按新方向出一帧
       void (^props)(void) = ^{
-        if (desc != screenPort) return;
-        readRotation();
-        encodeCurrent();
+        dispatch_async(encodeQ, ^{
+          if (desc != screenPort) return;
+          readRotation();
+          encodeCurrent();
+        });
       };
       ((void (*)(id, SEL, id, id, id, id, id))objc_msgSend)(desc, sel_registerName("registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:"),
-                                                         [NSUUID UUID], encodeQ, frame, frame, props);
+                                                         [NSUUID UUID], frameQ, frame, frame, props);
     }
     // 先出一帧：画面静止时帧回调不来，页面也要能看到当前画面
     dispatch_async(encodeQ, ^{ readRotation(); encodeCurrent(); });
