@@ -37,6 +37,16 @@ describe("_headers 规则", () => {
     }
   });
 
+  it("/app/ 下名字带哈希的文件长期缓存，index.html 和 manifest 每次都校验", () => {
+    for (const path of ["/app/host.6807d07ab5.js", "/app/nsh.405f7cb38a.wasm", "/app/browser.60069735e9/host.js", "/app/icons/32.8d5e0517f6.png"]) {
+      assert.equal(headersFor(rules, path)["cache-control"], "public, max-age=31536000, immutable", path);
+    }
+    for (const path of ["/app/", "/app/index.html", "/app/manifest.webmanifest"]) {
+      assert.equal(headersFor(rules, path)["cache-control"], "public, max-age=0, must-revalidate", path);
+    }
+    for (const path of ["/", "/docs/", "/download/droidpier-darwin-arm64.tar.xz", "/install.sh"]) assert.equal(headersFor(rules, path)["cache-control"], undefined, path);
+  });
+
   it("不靠 splat 能否匹配空串：/app/ 有自己那一条规则", () => {
     const own = rules.filter((r) => r.pattern === "/app/");
     assert.equal(own.length, 1);

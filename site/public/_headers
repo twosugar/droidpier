@@ -10,11 +10,25 @@
 # 它在 Chrome 里实际需要：内联脚本和 blob: 模块脚本、编译 wasm、内联样式、blob: 图片；
 # connect-src 的本机列表照抄 nsh 页面 <meta>，用来连本机网关。
 # frame-src：页面内嵌 Chrome 官方 DevTools 前端（appspot），不放行就被拦；iOS 模拟器的 WebKit 调试界面由本机网关提供（http://127.0.0.1:<端口>/webinspector/）。以后若加 Permissions-Policy，要保留对它的 local-network-access / local-network / loopback-network 委托。
-# /app/ 单独写一条：Cloudflare 文档没写明 /app/* 是否匹配 /app/。两条都匹配时按顺序先删后加，结果仍只有一份。
-/app/
+# /app/ 在文件后面单独有一条：Cloudflare 文档没写明 /app/* 是否匹配 /app/。两条都匹配时按顺序先删后加，结果仍只有一份。
+# /app/ 下除了 index.html 和 manifest.webmanifest，文件名（或所在目录名）都带内容哈希：内容变了名字就变，让浏览器一直用缓存、不用每次打开都来问。
+# 没有这一条时 1.6 MB 的 wasm 每次打开页面都要重新校验一次。
+/app/*
+  Cache-Control: public, max-age=31536000, immutable
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' blob: 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:* https://127.0.0.1:* ws://127.0.0.1:* wss://127.0.0.1:* http://localhost:* https://localhost:* ws://localhost:* wss://localhost:*; frame-src https://chrome-devtools-frontend.appspot.com http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'self'; object-src 'none'
 
-/app/*
+# 这两个文件名不带哈希，每次都要问服务器有没有新的。规则按文件顺序生效，所以写在 /app/* 后面：先摘掉它加的，再写自己的。
+/app/
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' blob: 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:* https://127.0.0.1:* ws://127.0.0.1:* wss://127.0.0.1:* http://localhost:* https://localhost:* ws://localhost:* wss://localhost:*; frame-src https://chrome-devtools-frontend.appspot.com http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'self'; object-src 'none'
+  ! Cache-Control
+  Cache-Control: public, max-age=0, must-revalidate
+
+/app/index.html
+  ! Cache-Control
+  Cache-Control: public, max-age=0, must-revalidate
+
+/app/manifest.webmanifest
+  ! Cache-Control
+  Cache-Control: public, max-age=0, must-revalidate
