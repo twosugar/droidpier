@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { avdNameError, createItems, DISPLAY_NAME_MAX, displayNameError, defaultAvdName, pickDefaultImage, ramMbFor, avdNameErrorMsg, displayNameErrorMsg } from "../avd-spec.ts";
+import { avdNameError, createItems, DISPLAY_NAME_MAX, displayNameError, defaultAvdName, pickDefaultImage, AVD_RAM_MB, avdNameErrorMsg, displayNameErrorMsg } from "../avd-spec.ts";
 import { spaceCheck } from "../disk-space.ts";
 import { parseClientMsg, type SystemImage } from "../protocol.ts";
 
@@ -40,11 +40,8 @@ test("设备名校验：只允许 [A-Za-z0-9._-]，不能空，不能和已有�
   assert.match(avdNameError("pixel_5_api_34", ["Pixel_5_API_34"])!, /已有同名设备 Pixel_5_API_34/);
 });
 
-test("内存：API 28 及以上 4096 MB，低于 28 的镜像 2048 MB", () => {
-  assert.equal(ramMbFor(34), 4096);
-  assert.equal(ramMbFor(28), 4096);
-  assert.equal(ramMbFor(27), 2048);
-  assert.equal(ramMbFor(26), 2048);
+test("内存：新设备一律 2048 MB", () => {
+  assert.equal(AVD_RAM_MB, 2048);
 });
 
 test("默认系统版本：已安装里 API 最高的；没有已安装的就选 android-34", () => {

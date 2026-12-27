@@ -50,10 +50,8 @@ export function displayNameErrorMsg(name: string): Msg | null {
 /** displayNameErrorMsg 的中文。 */
 export const displayNameError = (name: string): string | null => displayNameErrorMsg(name)?.zh ?? null;
 
-/** 新设备的内存（MB）：低于 API 28 的镜像用 2048，其余 4096。 */
-export function ramMbFor(apiLevel: number): number {
-  return apiLevel < 28 ? 2048 : 4096;
-}
+/** 新设备的内存（MB），所有系统版本一样：原先 API 28 起给 4096，一台 android-36.1 模拟器在宿主上常驻到 8.4 GB（2026-12-27 实测），故降到 2048。 */
+export const AVD_RAM_MB = 2048;
 
 /** 默认选中的系统版本：已安装里 API 最高的；没有已安装的就选 android-34，再没有选第一个。 */
 export function pickDefaultImage(images: SystemImage[]): SystemImage | null {

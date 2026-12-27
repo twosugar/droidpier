@@ -28,7 +28,7 @@ import type { EnvMsgs } from "./setup.ts";
 import type { CatalogMsgs } from "./catalog.ts";
 import { AdbUnresponsive } from "./adb.ts";
 import { gbText, spaceCheck } from "../../shared/disk-space.ts";
-import { avdNameErrorMsg, createItems, ramMbFor } from "../../shared/avd-spec.ts";
+import { AVD_RAM_MB, avdNameErrorMsg, createItems } from "../../shared/avd-spec.ts";
 import { UPLOAD_DIR_PREFIX } from "./upload-temp.ts";
 import { BIN_UPLOAD, checkChunk, decodeUploadChunk, fileKind, installFailure, IOS_ONLY_APPS_MSG, iosFileKind, PUSH_DIR, sanitizeFileName, UPLOAD_MAX_BYTES } from "../../shared/upload.ts";
 import { localize, msgOf, textOf, type Lang, type Localizable, type Msg } from "../../shared/i18n.ts";
@@ -903,7 +903,7 @@ export async function startServer(opts: {
         ?? avdNameErrorMsg(m.name, cat.existing)
         ?? spaceShort(createItems(image!), env);
       if (reason) return { reason };
-      return { ids, job: { avd: { name: m.name, device: m.device, image: image!.pkg, ramMb: ramMbFor(image!.apiLevel) } } };
+      return { ids, job: { avd: { name: m.name, device: m.device, image: image!.pkg, ramMb: AVD_RAM_MB } } };
     });
 
   // 分屏里的一格接上它的设备。连不上、设备关了又开都靠 ticker 再来一次：隔 3 秒，免得一直连不上的那台刷日志

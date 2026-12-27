@@ -1681,10 +1681,10 @@ test("createAvd：镜像没装时先装镜像再建设备，spec 带名字、机
   c.ws.send(createMsg());
   await until(() => f.runs.length === 1);
   assert.deepEqual(f.runs, [["system-image", "avd"]]);
-  assert.deepEqual(f.specs, [{ avd: { name: "Pixel_5_API_36", device: "pixel_5", image: IMG36.pkg, ramMb: 4096 } }]);
+  assert.deepEqual(f.specs, [{ avd: { name: "Pixel_5_API_36", device: "pixel_5", image: IMG36.pkg, ramMb: 2048 } }]);
 });
 
-test("createAvd：镜像已装只建设备；低于 API 28 的内存 2048", async (t) => {
+test("createAvd：镜像已装只建设备", async (t) => {
   const f = fakeSetup();
   const c = await setupConnected(t, f);
   c.ws.send(createMsg({ name: "Nexus_5X_API_27", device: "Nexus 5X", image: IMG27.pkg }));

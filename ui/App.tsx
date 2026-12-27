@@ -9,7 +9,7 @@ import { failText } from "../shared/fail-text";
 import { logCells } from "./log-columns";
 import { isStaleStatus } from "./status-rev";
 import { gbText, spaceCheck } from "../shared/disk-space";
-import { AVD_DISK_MB, avdNameErrorMsg, createItems, defaultAvdName, displayNameErrorMsg, ramMbFor } from "../shared/avd-spec";
+import { AVD_DISK_MB, AVD_RAM_MB, avdNameErrorMsg, createItems, defaultAvdName, displayNameErrorMsg } from "../shared/avd-spec";
 import { ADB_UNRESPONSIVE_MSG, OFFICIAL_ORIGIN, type Corners, type DeviceCaps, type DeviceScreen, type IosCatalog, type IosSimInfo, type MumuInfo, type NshApp, type PhoneInfo, type Rotation } from "../shared/protocol";
 import { parseTheme, type Theme } from "../shared/theme";
 import { LANGS, parseLang, setLangSource, t, type Lang, type Msg } from "../shared/i18n";
@@ -3311,7 +3311,7 @@ function App() {
                   {(a) => (
                     <View>
                       <Text style={{ color: token("foreground"), ...TYPE.body }}>
-                        {t({ en: `Model ${a().device.name} · ${imageLabel(a().image)} · Memory ${ramMbFor(a().image.apiLevel)} MB`, zh: `机型 ${a().device.name} · ${imageLabel(a().image)} · 内存 ${ramMbFor(a().image.apiLevel)} MB` })}
+                        {t({ en: `Model ${a().device.name} · ${imageLabel(a().image)} · Memory ${AVD_RAM_MB} MB`, zh: `机型 ${a().device.name} · ${imageLabel(a().image)} · 内存 ${AVD_RAM_MB} MB` })}
                       </Text>
                       <If when={!a().image.installed}>
                         <Text style={{ color: token("foreground"), ...TYPE.body }}>
