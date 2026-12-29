@@ -59,6 +59,18 @@ test("握手时记下客户端的名字，之后这条连接调工具时带着�
   assert.equal(clientLabel(conn), "claude-code · my-app");
   assert.equal(clientLabel({ client: "cursor" }), "cursor");
   assert.equal(clientLabel({}), "AI");
+  // 认不出会话的目录不写：临时目录、家目录
+  assert.equal(clientLabel({ client: "omp-coding-agent", dir: "/private/tmp" }), "omp-coding-agent");
+  assert.equal(clientLabel({ client: "c", dir: "/var/folders/f3/x/T" }), "c");
+  assert.equal(clientLabel({ client: "c", dir: "/Users/me" }, { home: "/Users/me" }), "c");
+  assert.equal(clientLabel({ client: "c", dir: "/Users/me/tmp-app" }, { home: "/Users/me" }), "c · tmp-app");
+  // 最近的操作跟在后面；过了整分钟写上几分钟
+  assert.equal(clientLabel({ client: "c", dir: "/tmp", doing: 'tap "Wealth"' }), 'c · tap "Wealth"');
+  assert.equal(clientLabel({ client: "c", doing: "screenshot" }, { idleMs: 59_000 }), "c · screenshot");
+  assert.equal(clientLabel({ client: "c", doing: "screenshot" }, { idleMs: 185_000 }), "c · screenshot · 3m");
+  // AI 说了在做什么：它排最前面，目录不写，客户端排最后（一行放不下时先被截掉）
+  assert.equal(clientLabel({ client: "omp-coding-agent", dir: "/work/app", task: "查蚂蚁未关闭的工单", doing: 'tap "Wealth"' }, { idleMs: 60_000 }), '查蚂蚁未关闭的工单 · tap "Wealth" · 1m · omp-coding-agent');
+  assert.equal(clientLabel({ task: "查文案" }), "查文案");
 });
 
 test("通知不回话；ping 回空结果；不认识的方法 -32601；不是 JSON -32700", async () => {

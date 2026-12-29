@@ -4,7 +4,7 @@
 // 页面的调试连接按页面留着（console 要一直收），设备换了或连接断了就丢掉，下次用到再连。
 // Android 是 Chrome 的 CDP，iOS 是 WebKit 的协议（gateway/src/webkit-cdp.ts 包成同样的接口），两边 Runtime、console 的写法不同。
 import type { CdpClient } from "./cdp.ts";
-import type { McpClient, McpContent, McpTool } from "./mcp.ts";
+import { TASK_MAX, type McpClient, type McpContent, type McpTool } from "./mcp.ts";
 import { CHANNEL_RESET } from "./shared-channel.ts";
 import type { LogFilter, LogLine } from "../../shared/logcat.ts";
 import { LOG_LEVELS, LOGCAT_READ_MAX, parseLogFilter, type RotateDir, type Rotation, type WebViewPage } from "../../shared/protocol.ts";
@@ -53,12 +53,15 @@ export type McpDeps = {
   resize(png: Buffer, width: number, height: number): Promise<Buffer>;
   /** 这个 AI 会话刚用了这台设备：页面上在这台设备上方标出它。 */
   used(dev: string, who: McpClient): void;
+  /** 这个 AI 会话说了自己在做什么（who.task）：页面上已经标着它的地方换成新的。 */
+  named(who: McpClient): void;
 };
 
 /** MCP 握手时给 AI 的说明。 */
 export const MCP_INSTRUCTIONS =
   "Droidpier 网关：操作 Droidpier 页面上正显示的设备（Android 模拟器、真机、MuMu、iOS 模拟器），调试里面的 H5 页面。" +
   "页面分屏时同时显示几台设备：list_devices 列出它们，各个工具用 device 参数指定一台，不填就是页面上选中的那台；screenshot 的 device 填 all 可以一次拿到每台的截图来对比。" +
+  "开始操作设备前先调一次 name_session，用几个字说这次在做什么：页面在设备上方显示它，用户同时开着几个 AI 会话时靠它认出是哪一个。" +
   "操作屏幕：先用 ui_tree 读出界面上的元素（文字、id、位置），再用 tap 的 text 或 id 去点，点得准，也不用截图；界面上的文案直接从 ui_tree 的结果里核对。" +
   "元素读不出来（游戏、画布、一直在动的界面）或者要看画面长什么样时用 screenshot，再按截图上的像素坐标 tap、swipe；ui_tree 的 bounds 和截图是同一套坐标。" +
   "type_text 往当前输入框输入，press_key 按返回、主屏幕等键。设备转屏后坐标就变了，要重新 ui_tree 或 screenshot。" +
@@ -137,6 +140,18 @@ function show(o: any): string {
   if ("value" in o) return typeof o.value === "string" ? o.value : JSON.stringify(o.value);
   if (o.type === "undefined") return "undefined";
   return o.description ?? o.type ?? "";
+}
+
+/** 页面上标的「它刚做了什么」：工具名加上认得出这一步的参数。不带输入的文字、执行的脚本和链接里问号后面的部分，页面可能正被别人看着。 */
+export function describeCall(name: string, args: Record<string, unknown>): string {
+  const s = (v: unknown, max: number) => (typeof v === "string" && v ? (v.length > max ? `${v.slice(0, max)}…` : v) : "");
+  const arg =
+    name === "tap" ? (s(args.text, 20) ? `"${s(args.text, 20)}"` : s(args.id, 40) ? `#${s(args.id, 40).split(":id/").pop()}` : typeof args.x === "number" && typeof args.y === "number" ? `${args.x},${args.y}` : "")
+    : name === "press_key" ? s(args.key, 20)
+    : name === "open_url" ? s(typeof args.url === "string" ? args.url.split("?")[0] : "", 40)
+    : name === "launch_app" || name === "terminate_app" ? s(args.app, 40)
+    : "";
+  return arg ? `${name} ${arg}` : name;
 }
 
 export function createMcpTools(deps: McpDeps, opts: { findWaitMs?: number } = {}): McpTool[] {
@@ -350,7 +365,17 @@ export function createMcpTools(deps: McpDeps, opts: { findWaitMs?: number } = {}
     [y]: { type: "number", description: `${what}的 Y 坐标，截图上的像素` },
   });
 
-  return [
+  const tools: McpTool[] = [
+    {
+      name: "name_session",
+      description: `说这个 AI 会话这次在做什么（几个字，用用户的语言，最多 ${TASK_MAX} 个字，如「查入金记录页的文案」）。Droidpier 页面在你用的设备上方显示它，用户同时开着几个 AI 会话时靠它认出哪台设备是哪个会话在操作。开始操作设备前调一次，换了任务再调。`,
+      inputSchema: { type: "object", properties: { name: { type: "string", description: "这次在做什么" } }, required: ["name"] },
+      run: async (args, who) => {
+        who.task = str(args.name, "name").trim().slice(0, TASK_MAX);
+        deps.named(who);
+        return textOf("ok");
+      },
+    },
     {
       name: "list_devices",
       description: "Droidpier 页面上正显示的设备（分屏时每格一台）：id、名字、平台（android / ios）、类型、竖屏时的屏幕像素尺寸、方向（rotation，顺时针转过的角度），selected 是页面上选中的那台。其他工具的 device 参数用这里的 id 或名字。",
@@ -603,4 +628,12 @@ export function createMcpTools(deps: McpDeps, opts: { findWaitMs?: number } = {}
       },
     },
   ];
+  // 记下每个会话最近调的工具：页面标在设备上方，用户拿它和自己会话里正在跑的那一步对上
+  return tools.map((t) => ({
+    ...t,
+    run: (args, who) => {
+      if (t.name !== "name_session") who.doing = describeCall(t.name, args);
+      return t.run(args, who);
+    },
+  }));
 }
