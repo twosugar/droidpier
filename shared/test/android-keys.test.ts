@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { androidKeycode } from "../android-keys.ts";
-import { TOOL_KEYS } from "../../host/src/webmcp.ts";
+import { TOOL_KEYS } from "../tool-input.ts";
 
 test("androidKeycode：页面能发出的键名都有 keycode", () => {
   for (const k of [...TOOL_KEYS, "Home", "End", "PageUp", "PageDown"]) assert.equal(typeof androidKeycode(k), "number", k);

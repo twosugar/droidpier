@@ -6,6 +6,15 @@ import { chmod, mkdir, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Readable, Writable } from "node:stream";
+import type { McpClient } from "./mcp.ts";
+
+/**
+ * `droidpier mcp` 每次连上网关先发的一行招呼（不是 MCP 消息）：告诉网关这头是谁，页面上好标出哪个 AI 会话在用设备。
+ * dir 是它的工作目录；client 只在重新连上时带（客户端握手报过的名字，握手不会再来一遍）。
+ * 旧网关把这一行当成没有 id 的通知，不回话。
+ */
+type Hello = { droidpier: "hello"; dir?: string; client?: string };
+const short = (v: unknown, max: number) => (typeof v === "string" && v ? v.slice(0, max) : undefined);
 
 /** 按行切：每行交给 onLine，最后不完整的一行留着等下一段。一个汉字的字节可能分在两段里，用 StringDecoder 接起来。 */
 function lines(onLine: (l: string) => void) {
@@ -28,9 +37,15 @@ const connects = (path: string) =>
 
 /**
  * 在 path 上收 MCP 消息，每行交给 handle，回话写回同一条连接。同一条连接上的请求并发处理（执行 JS 可能要等）。
+ * who 是这条连接那头的 AI 会话，同一条连接每次都是同一个对象；连接断了调 closed。
  * 另一个网关已经在这个 socket 上时返回 null，不抢。
  */
-export async function listenMcp(opts: { path: string; handle: (line: string) => Promise<string | null>; log: (s: string) => void }) {
+export async function listenMcp(opts: {
+  path: string;
+  handle: (line: string, who: McpClient) => Promise<string | null>;
+  closed?: (who: McpClient) => void;
+  log: (s: string) => void;
+}) {
   const dir = dirname(opts.path);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await chmod(dir, 0o700);
@@ -43,12 +58,27 @@ export async function listenMcp(opts: { path: string; handle: (line: string) => 
   const conns = new Set<net.Socket>();
   const server = net.createServer((sock) => {
     conns.add(sock);
-    sock.on("close", () => conns.delete(sock));
+    const who: McpClient = {};
+    sock.on("close", () => (conns.delete(sock), opts.closed?.(who)));
     sock.on("error", () => {});
     sock.on(
       "data",
       lines((l) => {
-        opts.handle(l).then(
+        if (l.includes('"droidpier"')) {
+          try {
+            const h = JSON.parse(l) as Hello;
+            if (h?.droidpier === "hello") {
+              const dir = short(h.dir, 400);
+              const client = short(h.client, 40);
+              if (dir) who.dir = dir;
+              if (client) who.client ??= client;
+              return;
+            }
+          } catch {
+            // 不是招呼：照常交给 handle
+          }
+        }
+        opts.handle(l, who).then(
           (out) => {
             if (out !== null && !sock.destroyed) sock.write(`${out}\n`);
           },
@@ -79,8 +109,10 @@ const RECONNECT_FOR_MS = 60_000;
  * 网关断开（重启、自动更新）时不退出：断开时还没回话的请求替网关回一个错误，断开期间来的消息存着，重新连上再发。
  * 第一次就连不上（网关没在运行）时直接失败。
  */
-export function pipeMcp(opts: { path: string; stdin: Readable; stdout: Writable; retryMs?: number }): Promise<void> {
+export function pipeMcp(opts: { path: string; stdin: Readable; stdout: Writable; retryMs?: number; dir?: string }): Promise<void> {
   const retryMs = opts.retryMs ?? 500;
+  // 客户端握手时报的名字：重新连上网关时放进招呼里
+  let client: string | undefined;
   return new Promise((resolve, reject) => {
     let sock: net.Socket | null = null;
     let first = true;
@@ -98,6 +130,7 @@ export function pipeMcp(opts: { path: string; stdin: Readable; stdout: Writable;
       try {
         const m = JSON.parse(line);
         if (m && m.id !== undefined && typeof m.method === "string") waiting.set(idKey(m.id), m.id);
+        if (m?.method === "initialize") client = short(m.params?.clientInfo?.name, 40) ?? client;
       } catch {
         // 不是 JSON：照样转给网关，由它回解析错误
       }
@@ -109,6 +142,7 @@ export function pipeMcp(opts: { path: string; stdin: Readable; stdout: Writable;
       s.once("connect", () => {
         first = false;
         sock = s;
+        s.write(`${JSON.stringify({ droidpier: "hello", dir: opts.dir, client } satisfies Hello)}\n`);
         for (const l of queue.splice(0)) forward(l);
         if (ended) s.end();
       });

@@ -78,7 +78,7 @@ if (cli.kind === "error") {
 if (cli.kind === "mcp") {
   // stdout 只能是 MCP 消息，说明都写到 stderr
   try {
-    await pipeMcp({ path: mcpSocketPath(cli.port), stdin: process.stdin, stdout: process.stdout });
+    await pipeMcp({ path: mcpSocketPath(cli.port), stdin: process.stdin, stdout: process.stdout, dir: process.cwd() });
     process.exit(0);
   } catch (e) {
     console.error((e as Error).message);
@@ -448,7 +448,7 @@ srv = await startServer({
 // 给 AI 客户端的 MCP（droidpier mcp 接过来）：和页面共用设备和 H5 调试连接
 const mcpTools = createMcpTools(srv.mcp);
 const mcp = createMcpServer({ name: "droidpier", version: VERSION || "dev", instructions: MCP_INSTRUCTIONS, tools: () => mcpTools });
-const mcpListener = await listenMcp({ path: mcpSocketPath(srv.port), handle: (l) => mcp.handle(l), log: (s) => console.log(s) }).catch((e: Error) => {
+const mcpListener = await listenMcp({ path: mcpSocketPath(srv.port), handle: (l, who) => mcp.handle(l, who), closed: (who) => srv.mcpLeft(who), log: (s) => console.log(s) }).catch((e: Error) => {
   console.log(`MCP 没有启动：${e.message}`);
   return null;
 });

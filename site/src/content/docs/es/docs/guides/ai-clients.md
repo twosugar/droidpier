@@ -1,17 +1,17 @@
 ---
 title: Clientes de IA (MCP)
-description: Permite a un cliente de IA, como Claude Code, depurar las páginas H5 del dispositivo que muestra la página, a través del servidor MCP del gateway.
-sourceHash: 841858735b29
+description: Permite a un cliente de IA, como Claude Code, manejar los dispositivos que muestra la página y depurar sus páginas H5, a través del servidor MCP del gateway.
+sourceHash: 8cc93ceb9ee7
 ---
 
-`droidpier mcp` conecta un cliente de IA que habla el Model Context Protocol (MCP), como Claude Code, al gateway. El cliente puede entonces inspeccionar el dispositivo que muestra la página: listar sus páginas H5, ejecutar JavaScript en una de ellas, leer la consola y tomar una captura de pantalla.
+`droidpier mcp` conecta un cliente de IA que habla el Model Context Protocol (MCP), como Claude Code, al gateway. El cliente puede entonces usar los dispositivos que muestra la página: tomar capturas de pantalla, tocar, deslizar, escribir y pulsar teclas, leer los registros y el portapapeles, y depurar páginas H5 (listarlas, ejecutar JavaScript en una de ellas, leer su consola).
 
 El cliente pasa por el gateway en lugar de abrir su propia conexión de depuración. Esto importa en los simuladores de iOS: WebKit solo permite que un depurador a la vez se adjunte a una página, por lo que una herramienta separada (como iwdp) y la consola H5 de la página se desplazan mutuamente. A través del gateway, el cliente de IA y la consola H5 comparten una sola conexión.
 
 ## Lo que necesitas {#what-you-need}
 
-- El gateway en ejecución, en segundo plano (`droidpier start`) o en una ventana de Terminal. El gateway en segundo plano se actualiza solo; MCP necesita una versión publicada el 2026-11-24 o posterior. Ejecuta el comando de instalación de nuevo para actualizar un gateway que se ejecuta en una ventana de Terminal.
-- La página abierta, mostrando el dispositivo que quieres que use el cliente.
+- El gateway en ejecución, en segundo plano (`droidpier start`) o en una ventana de Terminal. El gateway en segundo plano se actualiza solo; MCP necesita una versión publicada el 2026-11-24 o posterior, y las herramientas que manejan la pantalla necesitan una publicada el 2026-12-29 o posterior. Ejecuta el comando de instalación de nuevo para actualizar un gateway que se ejecuta en una ventana de Terminal.
+- La página abierta, mostrando los dispositivos que quieres que use el cliente.
 
 ## Añádelo a tu cliente {#add-it-to-your-client}
 
@@ -39,22 +39,42 @@ Si el gateway se ejecuta en otro puerto, añádelo: `droidpier mcp --port 7310`.
 
 | Herramienta | Qué hace |
 |---|---|
-| `device_status` | El dispositivo que muestra la página: nombre, plataforma (`android` o `ios`), tipo y tamaño de pantalla en píxeles. |
+| `list_devices` | Los dispositivos que muestra la página, uno por recuadro cuando están uno al lado del otro: id, nombre, plataforma (`android` o `ios`), tipo, tamaño de pantalla en píxeles, rotación y cuál está seleccionado. |
+| `device_status` | Lo mismo para un solo dispositivo. |
+| `screenshot` | La pantalla del dispositivo como imagen PNG, con su tamaño en píxeles. Con `device` en `all`, una imagen por cada dispositivo que muestra la página, cada una con su nombre, para compararlas. |
+| `tap` | Toca una posición. Un `durationMs` superior a 500 es una pulsación larga. |
+| `swipe` | Desliza de una posición a otra, por ejemplo para desplazar una lista. |
+| `type_text` | Escribe texto en el campo que tiene el foco. En simuladores de iOS, y para texto que el teclado no puede escribir, como el chino, lo pega a través del portapapeles del dispositivo y reemplaza lo que había en él. |
+| `press_key` | Pulsa una tecla: `GoBack`, `GoHome`, `AppSwitch`, `Power`, las teclas de volumen, `Enter`, `Backspace`, las teclas de flecha y algunas más. Los simuladores de iOS no tienen teclas de volumen. |
+| `rotate` | Gira el dispositivo 90°, en sentido horario salvo que `direction` sea `left`. Los teléfonos siguen su propio sensor y no se pueden girar. |
+| `get_clipboard`, `set_clipboard` | Lee y escribe el texto del portapapeles del dispositivo. |
+| `read_logs` | Los registros más recientes del dispositivo (logcat en Android, el registro del sistema en simuladores de iOS), filtrados por `app`, `level` mínimo, `text` y `tag`; 200 líneas salvo que `limit` indique otra cosa, 1000 como máximo. |
 | `list_pages` | Las páginas H5 en ese dispositivo, cada una con un valor `page`, título, dirección, app y si está en primer plano. |
 | `evaluate` | Ejecuta una expresión JavaScript en una página y devuelve el resultado como JSON. Espera una promesa. Si la expresión lanza un error, la herramienta falla con ese error. |
 | `console_logs` | La salida de consola y los errores no capturados de una página. La recopilación comienza la primera vez que una herramienta usa esa página; en simuladores de iOS también incluye los mensajes registrados antes. Conserva los últimos 500. Pasa el valor `next` de la respuesta anterior como `since` para obtener solo las líneas nuevas. |
-| `screenshot` | La pantalla del dispositivo, como imagen PNG. |
 
 `evaluate` y `console_logs` usan el valor `page` de `list_pages`. Sin él, usan la página en primer plano; cuando hay varias páginas en primer plano, fallan y listan las páginas para elegir.
 
+### Tocar y deslizar {#tapping-and-swiping}
+
+`tap` y `swipe` reciben posiciones en píxeles de la captura de pantalla más reciente del dispositivo, así que el cliente toma primero un `screenshot`. Una pantalla grande se reduce a 1568 píxeles como máximo en su lado largo: un cliente de IA reduce por su cuenta una imagen más grande, y las posiciones que da después ya no coincidirían con la imagen que se le envió. La respuesta de `screenshot` indica el tamaño de la imagen.
+
+Después de que el dispositivo gira, o de que un plegable cambia de pantalla, la captura anterior ya no coincide. Entonces `tap` y `swipe` fallan y piden una captura nueva en lugar de tocar en el lugar equivocado.
+
 ## Qué dispositivo y qué páginas {#which-device-and-which-pages}
 
-Las herramientas siempre usan el dispositivo que muestra la página. Para usar otro dispositivo, cambia a él en la página. Sin ninguna página abierta, usan el último dispositivo al que se conectó el gateway, e indican cuando no hay ninguno.
+Las herramientas usan los dispositivos que muestra la página. Todas las herramientas salvo `list_devices` aceptan un `device`: un id o un nombre de `list_devices`. Sin él, la herramienta usa el dispositivo seleccionado: el único dispositivo que muestra la página o, con varios [uno al lado del otro](/es/docs/guides/devices/), el último en el que hiciste clic. Para usar un dispositivo que la página no muestra, cambia a él o añádelo en la página. Sin ninguna página abierta, usan el último dispositivo al que se conectó el gateway, e indican cuando no hay ninguno.
 
 Las páginas son las que el dispositivo permite que un depurador vea:
 
 - En emuladores y teléfonos Android: pestañas de Chrome y WebViews de apps que activan la depuración de WebView.
 - En simuladores de iOS: pestañas de Safari y `WKWebView`s que establecen `isInspectable` (iOS 16.4 y posterior).
+
+## Ver qué sesión de IA usa un dispositivo {#seeing-which-ai-session-uses-a-device}
+
+Mientras un cliente de IA usa un dispositivo, la página muestra la sesión encima de ese dispositivo: un icono de robot y un nombre como `claude-code · my-app`, el cliente y la carpeta en la que se ejecuta. Si hay dos sesiones en un mismo dispositivo, aparecen las dos, y así notas que dos de ellas se están estorbando.
+
+La marca desaparece cuando el cliente se desconecta, o diez minutos después de la última vez que usó ese dispositivo. Consultar solo la lista de dispositivos no cuenta como usar un dispositivo.
 
 ## Usarlo junto a la consola H5 {#using-it-next-to-the-h5-console}
 
@@ -68,7 +88,7 @@ Cuando el gateway se reinicia, por ejemplo para actualizarse, `droidpier mcp` si
 
 `droidpier mcp` llega al gateway a través de un socket Unix, `~/Library/Application Support/Droidpier/mcp-<port>.sock`. Solo tu usuario de macOS puede abrir su carpeta. El gateway no abre ningún puerto de red para él, y las páginas web no pueden alcanzarlo.
 
-Cualquier programa que se ejecute como tu usuario puede usar el socket, igual que podría ejecutar `adb` o `simctl` directamente. Un cliente con estas herramientas puede ejecutar cualquier JavaScript en las páginas H5 de tus dispositivos, incluidas las páginas en las que has iniciado sesión. Permite las herramientas en tu cliente de la misma manera que permites otras herramientas que ejecutan código.
+Cualquier programa que se ejecute como tu usuario puede usar el socket, igual que podría ejecutar `adb` o `simctl` directamente. Un cliente con estas herramientas puede tocar y escribir cualquier cosa en tus dispositivos y ejecutar cualquier JavaScript en sus páginas H5, incluidas las apps y páginas en las que has iniciado sesión. La página no pregunta antes de que una herramienta actúe. Permite las herramientas en tu cliente de la misma manera que permites otras herramientas que ejecutan código.
 
 Consulta [Seguridad](/es/docs/reference/security/) para el resto del gateway.
 
@@ -78,5 +98,7 @@ Consulta [Seguridad](/es/docs/reference/security/) para el resto del gateway.
 |---|---|
 | `droidpier mcp` termina porque el gateway no está en ejecución | Inicia el gateway con `droidpier start` y luego vuelve a conectar el cliente. |
 | Las herramientas dicen que no hay ningún dispositivo conectado | Abre la página y cambia a un dispositivo. |
+| `tap` o `swipe` pide una captura de pantalla | Toma primero un `screenshot` de ese dispositivo, y otro después de que gire. |
+| Una herramienta dice que el dispositivo no está en la página | Añade el dispositivo a la página, u omite `device` para usar el seleccionado. |
 | Una herramienta no puede encontrar una página | Ejecuta `list_pages` de nuevo: las páginas aparecen y desaparecen a medida que las apps las abren y cierran. |
 | Una herramienta agota el tiempo de espera en una página de iOS | La página puede estar pausada en el depurador, por ejemplo en un punto de interrupción en la consola H5. Reanúdala desde ahí. |
