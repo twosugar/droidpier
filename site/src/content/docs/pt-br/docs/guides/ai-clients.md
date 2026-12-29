@@ -1,16 +1,16 @@
 ---
 title: Clientes de IA (MCP)
 description: Permite que um cliente de IA, como o Claude Code, opere os dispositivos que a página mostra e depure as páginas H5 deles, através do servidor MCP do gateway.
-sourceHash: 8cc93ceb9ee7
+sourceHash: 3acddfa239f3
 ---
 
-`droidpier mcp` conecta um cliente de IA que fala o Model Context Protocol (MCP), como o Claude Code, ao gateway. O cliente pode então usar os dispositivos que a página mostra: tirar screenshots, tocar, deslizar, digitar e pressionar teclas, ler os logs e a área de transferência, e depurar páginas H5 (listá-las, executar JavaScript em uma delas, ler o console dela).
+`droidpier mcp` conecta um cliente de IA que fala o Model Context Protocol (MCP), como o Claude Code, ao gateway. O cliente pode então usar os dispositivos que a página mostra: ler os elementos na tela e tocar em um deles pelo texto ou id, tirar screenshots, deslizar, digitar e pressionar teclas, abrir links, iniciar e encerrar apps, ler os logs e a área de transferência, e depurar páginas H5 (listá-las, executar JavaScript em uma delas, ler o console dela).
 
 O cliente passa pelo gateway em vez de abrir sua própria conexão de depuração. Isso importa nos simuladores de iOS: o WebKit permite apenas um depurador por vez conectado a uma página, então uma ferramenta separada (como o iwdp) e o console H5 da página se empurram mutuamente. Pelo gateway, o cliente de IA e o console H5 compartilham uma única conexão.
 
 ## O que você precisa {#what-you-need}
 
-- O gateway em execução, em segundo plano (`droidpier start`) ou em uma janela do Terminal. O gateway em segundo plano se atualiza sozinho; o MCP precisa de uma versão publicada em 2026-11-24 ou mais recente, e as ferramentas que operam a tela precisam de uma publicada em 2026-12-29 ou mais recente. Execute o comando de instalação novamente para atualizar um gateway que roda em uma janela do Terminal.
+- O gateway em execução, em segundo plano (`droidpier start`) ou em uma janela do Terminal. O gateway em segundo plano se atualiza sozinho; o MCP precisa de uma versão publicada em 2026-11-24 ou mais recente, e as ferramentas que operam a tela precisam de uma publicada em 2026-12-29 ou mais recente. `ui_tree`, o toque por texto ou id, `open_url`, `launch_app` e `terminate_app` vieram depois disso: se o seu cliente não lista `ui_tree`, o gateway é mais antigo. Execute o comando de instalação novamente para atualizar um gateway que roda em uma janela do Terminal.
 - A página aberta, mostrando os dispositivos que você quer que o cliente use.
 
 ## Adicione ao seu cliente {#add-it-to-your-client}
@@ -42,11 +42,14 @@ Se o gateway rodar em outra porta, adicione: `droidpier mcp --port 7310`.
 | `list_devices` | Os dispositivos que a página mostra, um por bloco quando estão lado a lado: id, nome, plataforma (`android` ou `ios`), tipo, tamanho da tela em pixels, rotação e qual está selecionado. |
 | `device_status` | O mesmo para um único dispositivo. |
 | `screenshot` | A tela do dispositivo como imagem PNG, com o tamanho em pixels. Com `device` definido como `all`, uma imagem para cada dispositivo que a página mostra, cada uma com o nome dele, para compará-las. |
-| `tap` | Toca em uma posição. Um `durationMs` acima de 500 é um toque longo. |
+| `ui_tree` | Os elementos na tela, lidos das informações de acessibilidade, sem screenshot: tipo, texto, id, posição e se o elemento pode ser tocado ou está desativado. |
+| `tap` | Toca em um elemento encontrado pelo `text` ou `id`, ou em uma posição dada por `x` e `y`. Um `durationMs` acima de 500 é um toque longo. |
 | `swipe` | Desliza de uma posição a outra, por exemplo para rolar uma lista. |
 | `type_text` | Digita texto no campo em foco. Em simuladores de iOS, e para texto que o teclado não consegue digitar, como chinês, cola pela área de transferência do dispositivo e substitui o que havia nela. |
 | `press_key` | Pressiona uma tecla: `GoBack`, `GoHome`, `AppSwitch`, `Power`, as teclas de volume, `Enter`, `Backspace`, as teclas de seta e mais algumas. Simuladores de iOS não têm teclas de volume. |
 | `rotate` | Gira o dispositivo 90°, no sentido horário a menos que `direction` seja `left`. Celulares seguem o próprio sensor e não podem ser girados. |
+| `open_url` | Abre um link no dispositivo: um endereço web abre no navegador, e um link próprio de um app (como `myapp://page`) vai direto para essa página do app. |
+| `launch_app`, `terminate_app` | Inicia um app, ou o traz para a frente quando ele já está rodando, e encerra um app. `app` é o nome do pacote no Android e o bundle id no iOS. Encerrar um app que não está rodando também dá certo. |
 | `get_clipboard`, `set_clipboard` | Lê e escreve o texto da área de transferência do dispositivo. |
 | `read_logs` | Os logs mais recentes do dispositivo (logcat no Android, o log do sistema em simuladores de iOS), filtrados por `app`, `level` mínimo, `text` e `tag`; 200 linhas a menos que `limit` diga outra coisa, 1000 no máximo. |
 | `list_pages` | As páginas H5 nesse dispositivo, cada uma com um valor `page`, título, endereço, app e se está em primeiro plano. |
@@ -55,11 +58,35 @@ Se o gateway rodar em outra porta, adicione: `droidpier mcp --port 7310`.
 
 `evaluate` e `console_logs` usam o valor `page` de `list_pages`. Sem ele, usam a página em primeiro plano; quando há várias páginas em primeiro plano, falham e listam as páginas para escolher.
 
-### Tocar e deslizar {#tapping-and-swiping}
+### Tocar em um elemento pelo texto ou id {#tapping-an-element-by-its-text-or-id}
 
-`tap` e `swipe` recebem posições em pixels do screenshot mais recente do dispositivo, então o cliente tira um `screenshot` primeiro. Uma tela grande é reduzida para no máximo 1568 pixels no lado maior: um cliente de IA reduz por conta própria uma imagem maior, e as posições que ele dá depois não corresponderiam mais à imagem que recebeu. A resposta de `screenshot` informa o tamanho da imagem.
+`ui_tree` lista os elementos na tela que têm texto, podem ser tocados ou têm um id. Cada elemento tem:
 
-Depois que o dispositivo gira, ou que um dobrável troca de tela, o screenshot anterior não corresponde mais. Nesse caso, `tap` e `swipe` falham e pedem um novo screenshot em vez de tocar no lugar errado.
+- `type`: a última parte do nome da classe no Android (`Button`, `TextView`), o papel de acessibilidade no iOS (`Button`, `StaticText`).
+- `text`: o texto que ele mostra. No Android, um botão de ícone tem `desc` (a descrição de conteúdo dele) no lugar. No iOS, um campo ou uma chave também tem `value`, o que ele contém no momento.
+- `id`: o `resource-id` no Android, o `accessibilityIdentifier` no iOS.
+- `bounds`: esquerda, topo, direita e base, nos mesmos pixels de `screenshot`.
+- `clickable` quando pode ser tocado, e `disabled` quando está desativado.
+
+`tap` com `text` ou `id` toca no meio desse elemento e responde qual elemento tocou. O cliente não precisa de screenshot para isso, e pode conferir os textos da tela na mesma lista.
+
+- `text` deve ser exatamente igual ao `text`, `desc` ou `value` do elemento. `id` deve ser exatamente igual ao id; no Android, basta a parte depois de `:id/`. Com os dois, o elemento deve corresponder a ambos.
+- Quando nenhum elemento corresponde, `tap` espera até 3 segundos para ele aparecer, pois uma página ainda pode estar abrindo. Quando continua sem nenhum, ou quando vários correspondem, `tap` não toca. Ele falha e lista os candidatos com suas posições, para que o cliente possa dar o texto exato, acrescentar o id ou tocar em uma posição.
+- Um botão e o texto dentro dele que dizem a mesma coisa contam como um único elemento.
+
+O que `ui_tree` lê:
+
+- No Android, o `uiautomator` espera a tela parar de se mover, então uma chamada leva cerca de 2 a 4 segundos, e uma tela que não para de se mover (uma animação, um vídeo) não pode ser lida.
+- Em simuladores de iOS, o app em primeiro plano e os alertas do sistema, em cerca de um quarto de segundo. Nada é instalado no simulador.
+- Jogos e outras telas que desenham tudo por conta própria não têm elementos: use `screenshot` nesses casos. Para o que está dentro de uma página H5, `evaluate` enxerga mais.
+
+No iOS, na primeira vez que um link abre um app, o sistema pergunta se deve abri-lo. A pergunta aparece em `ui_tree`, e o cliente pode tocar no botão **Abrir** dela pelo texto.
+
+### Tocar e deslizar em uma posição {#tapping-and-swiping}
+
+`tap` com `x` e `y`, e `swipe`, recebem posições nos pixels do `screenshot` ou `ui_tree` mais recente do dispositivo; ambos usam os mesmos pixels, então o cliente chama um deles primeiro. Uma tela grande é reduzida para no máximo 1568 pixels no lado maior: um cliente de IA reduz por conta própria uma imagem maior, e as posições que ele dá depois não corresponderiam mais à imagem que recebeu. As respostas de `screenshot` e `ui_tree` informam o tamanho.
+
+Depois que o dispositivo gira, ou que um dobrável troca de tela, as posições anteriores não correspondem mais. Nesse caso, `tap` e `swipe` falham e pedem um novo `ui_tree` ou `screenshot` em vez de tocar no lugar errado.
 
 ## Qual dispositivo e quais páginas {#which-device-and-which-pages}
 
@@ -88,7 +115,7 @@ Quando o gateway reinicia, por exemplo para se atualizar, o `droidpier mcp` cont
 
 `droidpier mcp` chega ao gateway por um socket Unix, `~/Library/Application Support/Droidpier/mcp-<port>.sock`. Apenas o seu usuário do macOS pode abrir sua pasta. O gateway não abre nenhuma porta de rede para ele, e páginas web não conseguem alcançá-lo.
 
-Qualquer programa que rode com o seu usuário pode usar o socket, como poderia executar `adb` ou `simctl` diretamente. Um cliente com essas ferramentas pode tocar e digitar qualquer coisa nos seus dispositivos e executar qualquer JavaScript nas páginas H5 deles, incluindo apps e páginas em que você está autenticado. A página não pergunta antes de uma ferramenta agir. Permita as ferramentas no seu cliente da mesma forma que permite outras ferramentas que executam código.
+Qualquer programa que rode com o seu usuário pode usar o socket, como poderia executar `adb` ou `simctl` diretamente. Um cliente com essas ferramentas pode ler o que está na tela, tocar e digitar qualquer coisa nos seus dispositivos, abrir qualquer link, iniciar e encerrar apps e executar qualquer JavaScript nas páginas H5 deles, incluindo apps e páginas em que você está autenticado. A página não pergunta antes de uma ferramenta agir. Permita as ferramentas no seu cliente da mesma forma que permite outras ferramentas que executam código.
 
 Consulte [Segurança](/pt-br/docs/reference/security/) para o restante do gateway.
 
@@ -98,7 +125,10 @@ Consulte [Segurança](/pt-br/docs/reference/security/) para o restante do gatewa
 |---|---|
 | `droidpier mcp` encerra porque o gateway não está rodando | Inicie o gateway com `droidpier start` e reconecte o cliente. |
 | As ferramentas dizem que nenhum dispositivo está conectado | Abra a página e mude para um dispositivo. |
-| `tap` ou `swipe` pede um screenshot | Tire primeiro um `screenshot` desse dispositivo, e outro depois que ele girar. |
+| `tap` ou `swipe` pede `ui_tree` ou um screenshot | Chame primeiro `ui_tree` ou `screenshot` para esse dispositivo, e de novo depois que ele girar. |
+| `tap` diz que vários elementos correspondem, ou nenhum | Use o texto exato ou o id dos candidatos que ele lista, informe os dois ou toque na posição em `bounds`. Um elemento fora da tela não é encontrado: deslize até ele primeiro. |
+| `ui_tree` diz que a tela não para de se mover | O Android não consegue ler uma tela que nunca para de se mover. Espere a animação terminar ou use `screenshot`. |
+| `open_url` diz que nada abre o link | Nenhum app no dispositivo trata esse link: instale o app ou verifique o link. |
 | Uma ferramenta diz que o dispositivo não está na página | Adicione o dispositivo à página, ou omita `device` para usar o selecionado. |
 | Uma ferramenta não consegue encontrar uma página | Execute `list_pages` novamente: páginas aparecem e somem conforme os apps as abrem e fecham. |
 | Uma ferramenta atinge o tempo limite em uma página iOS | A página pode estar pausada no depurador, por exemplo em um breakpoint no console H5. Retome-a lá. |

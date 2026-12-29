@@ -1,4 +1,5 @@
-// MCP 给 AI 的工具：看页面上显示着的设备，截图、点击、滑动、输入、按键、旋转、读写剪贴板、读日志；
+// MCP 给 AI 的工具：看页面上显示着的设备，读界面元素、截图、点击（按位置，或按元素的文字、id）、滑动、输入、按键、旋转、
+// 打开链接、启动和结束 App、读写剪贴板、读日志；
 // 列 H5 页面、在页面里执行 JS、读 console。分屏时每个工具可以用 device 指定哪一台，不指定就是页面上选中的那台。
 // 页面的调试连接按页面留着（console 要一直收），设备换了或连接断了就丢掉，下次用到再连。
 // Android 是 Chrome 的 CDP，iOS 是 WebKit 的协议（gateway/src/webkit-cdp.ts 包成同样的接口），两边 Runtime、console 的写法不同。
@@ -8,6 +9,7 @@ import { CHANNEL_RESET } from "./shared-channel.ts";
 import type { LogFilter, LogLine } from "../../shared/logcat.ts";
 import { LOG_LEVELS, LOGCAT_READ_MAX, parseLogFilter, type RotateDir, type Rotation, type WebViewPage } from "../../shared/protocol.ts";
 import { fitShot, formatLogLines, shotToDevice, swipeSteps, TOOL_KEYS, type Shot } from "../../shared/tool-input.ts";
+import { uiFind, uiList, type Bounds, type UiHit, type UiTree } from "../../shared/ui-tree.ts";
 
 /** width、height 是竖屏时的屏幕像素；rotation 是设备顺时针转过的角度；selected 是页面上选中的那台。 */
 export type McpDevice = {
@@ -40,6 +42,13 @@ export type McpDeps = {
   getClipboard(dev: string): Promise<string>;
   setClipboard(dev: string, text: string): Promise<void>;
   logs(dev: string, f: LogFilter, limit: number): Promise<LogLine[]>;
+  /** 这台设备现在的界面元素（辅助功能信息），bounds 是按人眼看到的方向的屏幕像素。 */
+  uiTree(dev: string): Promise<UiTree>;
+  openUrl(dev: string, url: string): Promise<void>;
+  /** 启动 App，已经在运行时切到前台；app 是包名或 bundle id。 */
+  launchApp(dev: string, app: string): Promise<void>;
+  /** 结束 App；没在运行时也算成功。 */
+  terminateApp(dev: string, app: string): Promise<void>;
   /** 把 PNG 缩到这个尺寸，返回 PNG。 */
   resize(png: Buffer, width: number, height: number): Promise<Buffer>;
   /** 这个 AI 会话刚用了这台设备：页面上在这台设备上方标出它。 */
@@ -50,7 +59,10 @@ export type McpDeps = {
 export const MCP_INSTRUCTIONS =
   "Droidpier 网关：操作 Droidpier 页面上正显示的设备（Android 模拟器、真机、MuMu、iOS 模拟器），调试里面的 H5 页面。" +
   "页面分屏时同时显示几台设备：list_devices 列出它们，各个工具用 device 参数指定一台，不填就是页面上选中的那台；screenshot 的 device 填 all 可以一次拿到每台的截图来对比。" +
-  "操作屏幕：先 screenshot，再用截图上的像素坐标 tap、swipe；type_text 往当前输入框输入，press_key 按返回、主屏幕等键。设备转屏后要重新 screenshot。" +
+  "操作屏幕：先用 ui_tree 读出界面上的元素（文字、id、位置），再用 tap 的 text 或 id 去点，点得准，也不用截图；界面上的文案直接从 ui_tree 的结果里核对。" +
+  "元素读不出来（游戏、画布、一直在动的界面）或者要看画面长什么样时用 screenshot，再按截图上的像素坐标 tap、swipe；ui_tree 的 bounds 和截图是同一套坐标。" +
+  "type_text 往当前输入框输入，press_key 按返回、主屏幕等键。设备转屏后坐标就变了，要重新 ui_tree 或 screenshot。" +
+  "open_url 打开链接（App 自己的链接可以直接进到某个页面），launch_app、terminate_app 启动、结束 App。" +
   "调试 H5：先用 list_pages 找页面，再用 evaluate 执行 JS、console_logs 读日志。" +
   "iOS 页面和 Droidpier 页面里的调试界面共用同一条调试连接，不要再用 iwdp 等工具另外连同一台模拟器，会把连接顶掉。";
 
@@ -108,6 +120,8 @@ const textOf = (s: string): McpContent[] => [{ type: "text", text: s }];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** 让设备转屏后最多等这么久，等它把新方向报回来。 */
 const ROTATE_WAIT_MS = 3000;
+/** 按文字、id 点元素时，元素还没出来（页面正在打开、App 正在启动）最多等这么久，再说找不到。 */
+const FIND_WAIT_MS = 3000;
 /** 读日志不说要几行时给这么多。 */
 const LOG_DEFAULT = 200;
 
@@ -125,12 +139,13 @@ function show(o: any): string {
   return o.description ?? o.type ?? "";
 }
 
-export function createMcpTools(deps: McpDeps): McpTool[] {
+export function createMcpTools(deps: McpDeps, opts: { findWaitMs?: number } = {}): McpTool[] {
+  const findWaitMs = opts.findWaitMs ?? FIND_WAIT_MS;
   const links = new Map<string, PageLink>();
   let groupSeq = 0;
   const connecting = new Map<string, Promise<PageLink>>();
 
-  // 每台设备最近一次截图：点击、滑动的坐标按它算。device 是截图时设备的竖屏尺寸（折叠机开合后会变）
+  // 每台设备最近一次截图或读界面元素（readUi）时的坐标大小：点击、滑动的坐标按它算。device 是截图时设备的竖屏尺寸（折叠机开合后会变）
   const shots = new Map<string, Shot & { device: { width: number; height: number } }>();
   // 每台设备的触摸、按键一个接一个做：两次滑动的点混在一起就不是滑动了
   const inputs = new Map<string, Promise<unknown>>();
@@ -177,14 +192,72 @@ export function createMcpTools(deps: McpDeps): McpTool[] {
     return v;
   };
   const ms = (v: unknown, fallback: number, min: number, max: number) => Math.max(min, Math.min(max, typeof v === "number" && Number.isFinite(v) ? v : fallback));
+  const str = (v: unknown, what: string) => {
+    if (typeof v !== "string" || !v.trim()) throw new Error(`${what} 要是一段文字`);
+    return v;
+  };
   /** 截图上的像素坐标 → 这台设备竖屏面板上的坐标。 */
   const point = (d: McpDevice, args: Record<string, unknown>, xk: string, yk: string) => {
     const s = shots.get(d.id);
-    if (!s) throw new Error("先调 screenshot：坐标是截图上的像素");
-    if (s.rotation !== d.rotation || s.device.width !== d.width || s.device.height !== d.height) throw new Error("设备转了方向或换了屏幕，重新调 screenshot 再按新截图给坐标");
+    if (!s) throw new Error("先调 ui_tree 或 screenshot：坐标是它们给出的像素");
+    if (s.rotation !== d.rotation || s.device.width !== d.width || s.device.height !== d.height) throw new Error("设备转了方向或换了屏幕，重新调 ui_tree 或 screenshot 再给坐标");
     const p = shotToDevice({ x: num(args[xk], xk), y: num(args[yk], yk) }, s, d);
     if (!p) throw new Error(`坐标超出了截图范围 ${s.width}×${s.height}`);
     return p;
+  };
+  /**
+   * 读这台设备的界面元素。坐标换到截图用的那个大小上并记下来：之后按坐标点和按截图点是一回事，没截过图也能点。
+   * 返回的 fit 把元素的范围换成这套坐标。
+   */
+  const readUi = async (d: McpDevice) => {
+    const tree = await deps.uiTree(d.id);
+    if (tree.width > tree.height !== (d.rotation % 180 === 90 ? d.height > d.width : d.width > d.height)) throw new Error(`${d.name} 正在转屏，稍等再试`);
+    const size = fitShot(tree.width, tree.height);
+    shots.set(d.id, { ...size, rotation: d.rotation, device: { width: d.width, height: d.height } });
+    const k = size.width / tree.width;
+    const fit = (h: UiHit) => {
+      const n = h.node;
+      return {
+        type: n.type,
+        ...(n.text ? { text: n.text } : {}),
+        ...(n.desc ? { desc: n.desc } : {}),
+        ...(n.value ? { value: n.value } : {}),
+        ...(n.id ? { id: n.id } : {}),
+        bounds: h.bounds.map((v) => Math.round(v * k)) as Bounds,
+        ...(n.clickable ? { clickable: true } : {}),
+        ...(n.enabled ? {} : { disabled: true }),
+      };
+    };
+    return { tree, size, fit };
+  };
+  /**
+   * 按文字、id 找到唯一的那个元素；找不到或有好几个时抛错并列出候选，不替 AI 挑一个。
+   * 一个都没有、或者读不出来时隔一会儿再读，最多等 findWaitMs：刚点完上一步、刚启动 App 时界面还没出来（2026-12-29 iOS 27.0 实测，launch_app 后马上找会扑空）。
+   */
+  const locate = async (d: McpDevice, q: { text?: string; id?: string }) => {
+    const end = Date.now() + findWaitMs;
+    for (;;) {
+      // 等的这段时间里读不出来（App 正在启动、还没回应）也接着等，到头了才把原因报出去
+      const ui = await readUi(d).catch((e: Error) => e);
+      if (ui instanceof Error) {
+        if (Date.now() >= end) throw ui;
+        await sleep(300);
+        continue;
+      }
+      const { tree, fit } = ui;
+      const { hits, near } = uiFind(tree, q);
+      if (hits.length === 1) return fit(hits[0]);
+      const what = [q.text === undefined ? "" : `文字是「${q.text}」`, q.id === undefined ? "" : `id 是 ${q.id}`].filter(Boolean).join("、");
+      const list = (hs: UiHit[]) => hs.map((h) => JSON.stringify(fit(h))).join("\n");
+      if (hits.length > 1) throw new Error(`屏幕上有 ${hits.length} 个${what}的元素，没有点。同时给 text 和 id 缩小到一个，或者按 bounds 里的坐标点：\n${list(hits)}`);
+      if (Date.now() < end) {
+        await sleep(300);
+        continue;
+      }
+      throw new Error(near.length
+        ? `屏幕上没有${what}的元素，没有点。text、id 要整个相等；包含它的有这些，改用准确的写法，或者按 bounds 里的坐标点：\n${list(near)}`
+        : `屏幕上没有${what}的元素，没有点。用 ui_tree 看屏幕上有什么；要找的可能在屏幕外，先滑动`);
+    }
   };
   /** 按顺序发触摸点；中途出错也抬起手指，不然设备上一直按着。 */
   const play = (dev: string, pts: Array<{ x: number; y: number; down: boolean; delayMs: number }>) =>
@@ -304,14 +377,57 @@ export function createMcpTools(deps: McpDeps): McpTool[] {
       },
     },
     {
-      name: "tap",
-      description: "点一下屏幕上的一个位置。durationMs 大于 500 是长按。",
-      inputSchema: { type: "object", properties: { ...deviceArg, ...xy("x", "y", "点击位置"), durationMs: { type: "number", description: "按住多久（毫秒），默认 50" } }, required: ["x", "y"] },
+      name: "ui_tree",
+      description:
+        "当前屏幕上的界面元素（读辅助功能信息，不截图）。每个元素有 type（类型）、text（显示的文字）、desc（Android 上图标按钮的名字）、value（iOS 上输入框里的字、开关的状态）、" +
+        "id（Android 的 resource-id、iOS 的 accessibilityIdentifier）、bounds（[左, 上, 右, 下]，和 screenshot 同一套像素坐标）、clickable（能点）、disabled（不可用）；没有的字段不给。" +
+        "只列屏幕里有文字、能点或带 id 的元素。用来核对界面上的文案，找到元素后用 tap 的 text、id 去点；也可以直接按 bounds 里的坐标 tap、swipe，不用先截图。" +
+        "Android 要等界面静止才读得出（约 2–4 秒），一直在动的界面（动画、视频、走着的秒表）读不了，约 10 秒后报错；iOS 模拟器读的是前台 App 和系统弹框，App 没回应时报错。游戏、画布这类自己画的界面没有元素，用 screenshot。H5 页面里的内容用 evaluate 查 DOM 更全。",
+      inputSchema: { type: "object", properties: deviceArg },
       run: async (args, who) => {
         const d = await target(args.device, who);
-        const p = point(d, args, "x", "y");
+        const { tree, size, fit } = await readUi(d);
+        const elements: Array<ReturnType<typeof fit>> = [];
+        const all = uiList(tree);
+        let used = 0;
+        for (const h of all) {
+          const one = fit(h);
+          used += JSON.stringify(one).length + 1;
+          if (elements.length && used > RESULT_MAX) break;
+          elements.push(one);
+        }
+        const omitted = all.length - elements.length;
+        return textOf(JSON.stringify({ device: d.id, name: d.name, ...size, rotation: d.rotation, elements, ...(omitted ? { omitted } : {}) }));
+      },
+    },
+    {
+      name: "tap",
+      description:
+        "点一下屏幕。给 text 或 id 时点那个界面元素的中间（元素见 ui_tree）：text 要和元素的 text、desc、value 之一整个相等，id 要整个相等（Android 可以只给「:id/」后面那段），两个都给时都要符合；" +
+        "元素还没出来时最多等 3 秒；找不到或者有好几个时不点，报错并列出候选。给 x、y 时点那个位置（screenshot 或 ui_tree 的像素坐标）。durationMs 大于 500 是长按。",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ...deviceArg,
+          text: { type: "string", description: "要点的元素上的文字" },
+          id: { type: "string", description: "要点的元素的 id" },
+          ...xy("x", "y", "点击位置"),
+          durationMs: { type: "number", description: "按住多久（毫秒），默认 50" },
+        },
+      },
+      run: async (args, who) => {
+        const byElement = args.text !== undefined || args.id !== undefined;
+        if (byElement && (args.x !== undefined || args.y !== undefined)) throw new Error("text、id 和 x、y 只给一种");
+        if (!byElement && (args.x === undefined || args.y === undefined)) throw new Error("给 text 或 id（点界面元素），或者给 x 和 y（点一个位置）");
+        const d = await target(args.device, who);
+        const element = byElement
+          ? await locate(d, { ...(args.text === undefined ? {} : { text: str(args.text, "text") }), ...(args.id === undefined ? {} : { id: str(args.id, "id") }) })
+          : null;
+        const p = element
+          ? point(d, { x: Math.floor((element.bounds[0] + element.bounds[2]) / 2), y: Math.floor((element.bounds[1] + element.bounds[3]) / 2) }, "x", "y")
+          : point(d, args, "x", "y");
         await play(d.id, [{ ...p, down: true, delayMs: 0 }, { ...p, down: false, delayMs: ms(args.durationMs, 50, 10, 10_000) }]);
-        return textOf("ok");
+        return textOf(element ? JSON.stringify({ tapped: element }) : "ok");
       },
     },
     {
@@ -368,6 +484,37 @@ export function createMcpTools(deps: McpDeps): McpTool[] {
           rotation = (await deps.devices()).find((x) => x.id === d.id)?.rotation ?? rotation;
         }
         return textOf(JSON.stringify({ rotation }));
+      },
+    },
+    {
+      name: "open_url",
+      description: "在设备上打开一个链接：网页地址由浏览器打开，App 自己的链接（如 myapp://page）直接进到 App 里对应的页面。设备上没有 App 认这个链接时失败。",
+      inputSchema: { type: "object", properties: { ...deviceArg, url: { type: "string", description: "完整的链接，带协议，如 https://example.com 或 myapp://page" } }, required: ["url"] },
+      run: async (args, who) => {
+        const url = str(args.url, "url").trim();
+        if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) throw new Error(`url 要带协议，如 https://example.com 或 myapp://page：${url}`);
+        await deps.openUrl((await target(args.device, who)).id, url);
+        return textOf("ok");
+      },
+    },
+    {
+      name: "launch_app",
+      description: "启动一个 App；已经在运行时把它切到前台。app 是包名（Android）或 bundle id（iOS），和 read_logs 的 app 一样。",
+      inputSchema: { type: "object", properties: { ...deviceArg, app: { type: "string", description: "包名或 bundle id，如 com.example.app" } }, required: ["app"] },
+      run: async (args, who) => {
+        const app = str(args.app, "app").trim();
+        await deps.launchApp((await target(args.device, who)).id, app);
+        return textOf("ok");
+      },
+    },
+    {
+      name: "terminate_app",
+      description: "结束一个 App（Android 上是强行停止）；没在运行时也算成功。再 launch_app 就是冷启动。",
+      inputSchema: { type: "object", properties: { ...deviceArg, app: { type: "string", description: "包名或 bundle id，如 com.example.app" } }, required: ["app"] },
+      run: async (args, who) => {
+        const app = str(args.app, "app").trim();
+        await deps.terminateApp((await target(args.device, who)).id, app);
+        return textOf("ok");
       },
     },
     {

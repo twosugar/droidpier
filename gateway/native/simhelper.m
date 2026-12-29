@@ -16,6 +16,8 @@
 //   尺寸、方向变了照样报 ready，再打开时从配置包和关键帧开始；width、height 是视频不用比这更大，按比例缩小了再编码，0 是原始尺寸；
 //   key 是马上出一遍配置包和关键帧。一条命令最多出一帧）
 // stdin 关闭即退出。
+//
+// 另一种用法：simhelper <Xcode Developer 目录> <模拟器 UDID> tree <方向> <宽> <高>，读一遍前台 App 的界面元素就退出（见下面「界面元素」一节）。
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <IOSurface/IOSurface.h>
@@ -98,7 +100,14 @@ static void emit(uint8_t type, NSData *body) {
 
 static void event(NSDictionary *d) { emit(2, [NSJSONSerialization dataWithJSONObject:d options:0 error:nil]); }
 
+// tree 模式：stdout 只出一个 JSON，出错说在 stderr 上
+static BOOL treeMode;
+
 static void fail(NSString *msg) {
+  if (treeMode) {
+    fprintf(stderr, "%s\n", msg.UTF8String);
+    exit(1);
+  }
   event(@{@"t": @"error", @"message": msg});
   dispatch_sync(outQ, ^{});
   exit(1);
@@ -589,6 +598,243 @@ static id findDevice(NSString *developerDir, NSString *udid) {
   return nil;
 }
 
+// ---- 界面元素（tree 模式）----
+// 读前台 App 的辅助功能元素，不往模拟器里装东西：系统的 AccessibilityPlatformTranslation 把 iOS 的元素翻译成 macOS 的辅助功能元素，
+// 读一个属性是一条请求，经 CoreSimulator 转进模拟器（idb 走的同一条路）。都是私有接口，只在 Xcode 27.1、iOS 18.3 / 27.0 上验证过
+// （2026-12-29 实测）；所以单独起一个进程、读完就退出，出了问题不连累画面和触摸。
+// 用法：simhelper <Developer 目录> <UDID> tree <界面顺时针转过的角度> <竖屏时屏幕宽的像素> <高的像素>（后三个是网关会话里现成的）
+// stdout：{"scale":一个点几个像素,"nodes":[{"role":"AXButton","label":..,"id":..,"value":..,"frame":[x,y,宽,高],"enabled":bool,"parent":父元素的位置，没有是 -1}]}，
+//   父在子前面；frame 的单位是点，方向同界面。失败时 stderr 一句话，退出码 1。
+@protocol AXElement <NSObject>
+- (NSString *)accessibilityRole;
+- (NSString *)accessibilityLabel;
+- (NSString *)accessibilityIdentifier;
+- (id)accessibilityValue;
+- (NSRect)accessibilityFrame;
+- (BOOL)isAccessibilityEnabled;
+- (NSArray *)accessibilityChildren;
+- (id)translation;
+@end
+
+static NSString *const AX_TOKEN = @"droidpier";
+// 一条请求最多等这么久，等不到就报错退出：App 卡住时不让整次读取挂住
+static const int64_t AX_REQUEST_NS = 3 * NSEC_PER_SEC;
+// 最多读这么多个元素、套这么多层（我定的上限：一屏的元素远到不了，只防坏掉的树读不完）
+static const NSUInteger AX_MAX_NODES = 3000;
+static const int AX_MAX_DEPTH = 80;
+// 补探测时每隔这么多点查一个位置，整次最多查这么多个位置（12 点的格子 402×874 的屏是 2482 个，并发 16 约 1.3 秒，2026-12-29 实测）
+static const double AX_PROBE_STEP = 12;
+static const NSUInteger AX_PROBE_MAX = 3000;
+
+// 翻译层找它要「把请求送进模拟器」的办法
+@interface AXBridge : NSObject
+@end
+@implementation AXBridge
+- (id)accessibilityTranslationDelegateBridgeCallbackWithToken:(NSString *)token {
+  return ^id(id request) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block id response = nil;
+    ((void (*)(id, SEL, id, id, id))objc_msgSend)(device, sel_registerName("sendAccessibilityRequestAsync:completionQueue:completionHandler:"), request,
+        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(id r) { response = r; dispatch_semaphore_signal(done); });
+    // 等不到回话就整次作废：接着读下去只会得到一棵缺了一块的树，看起来像屏幕上没有那些元素（2026-12-29 iOS 27.0 实测，App 忙的时候读回来是空的）
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, AX_REQUEST_NS))) fail(@"前台 App 没有回应（正在启动、正在加载，或者卡住了），读不到界面元素：稍等再试");
+    return response;
+  };
+}
+- (CGRect)accessibilityTranslationConvertPlatformFrameToSystem:(CGRect)rect withToken:(NSString *)token { return rect; }
+- (id)accessibilityTranslationRootParentWithToken:(NSString *)token { return nil; }
+@end
+
+static id axTranslator;
+// 读过的元素（翻译对象）：补探测时认出已经有的，同一个元素不列两次
+static NSMutableSet *axSeen;
+// 每个元素的翻译对象、范围、有没有子元素；和 nodes 一一对应
+static NSMutableArray *axTrans;
+static NSMutableArray<NSValue *> *axFrames;
+static NSMutableArray<NSNumber *> *axKids;
+
+// 横屏时有两套坐标（2026-12-29 iOS 18.3 实测）：按位置查元素用的、系统界面（系统弹框、状态栏）的元素报的，是屏幕竖着时的坐标；
+// App 的元素报的是跟着界面方向的坐标。输出统一成界面方向的。
+static int axRotation;
+// 屏幕竖着时的大小（点）
+static NSSize axPanel;
+// 进程号 → 这个进程的元素报的是不是竖着时的坐标
+static NSMutableDictionary<NSNumber *, NSNumber *> *axPanelSpace;
+
+// 界面方向的一个位置 → 竖着时的坐标
+static CGPoint axToPanel(CGPoint p) {
+  switch (axRotation) {
+    case 90: return CGPointMake(p.y, axPanel.height - p.x);
+    case 180: return CGPointMake(axPanel.width - p.x, axPanel.height - p.y);
+    case 270: return CGPointMake(axPanel.width - p.y, p.x);
+    default: return p;
+  }
+}
+// 竖着时坐标里的一块范围 → 界面方向的
+static NSRect axFromPanel(NSRect r) {
+  switch (axRotation) {
+    case 90: return NSMakeRect(axPanel.height - NSMaxY(r), r.origin.x, r.size.height, r.size.width);
+    case 180: return NSMakeRect(axPanel.width - NSMaxX(r), axPanel.height - NSMaxY(r), r.size.width, r.size.height);
+    case 270: return NSMakeRect(r.origin.y, axPanel.width - NSMaxX(r), r.size.height, r.size.width);
+    default: return r;
+  }
+}
+
+static id axHit(CGPoint panelPoint) {
+  return ((id (*)(id, SEL, CGPoint, uint32_t, id))objc_msgSend)(axTranslator, sel_registerName("objectAtPoint:displayId:bridgeDelegateToken:"), panelPoint, 0, AX_TOKEN);
+}
+
+static id<AXElement> axElement(id translation) {
+  ((void (*)(id, SEL, id))objc_msgSend)(translation, sel_registerName("setBridgeDelegateToken:"), AX_TOKEN);
+  return ((id (*)(id, SEL, id))objc_msgSend)(axTranslator, sel_registerName("macPlatformElementFromTranslation:"), translation);
+}
+
+static NSString *axString(id v) {
+  if ([v isKindOfClass:NSString.class]) return v;
+  if ([v isKindOfClass:NSAttributedString.class]) return [v string];
+  return v ? [v description] : nil;
+}
+
+static NSArray *axFrameJSON(NSRect f) { return @[@(f.origin.x), @(f.origin.y), @(f.size.width), @(f.size.height)]; }
+
+// 读一个元素和它下面的所有元素，按界面上的顺序接在 nodes 后面。每个属性是一条请求，等的是模拟器里的 App
+static void axWalk(id<AXElement> el, NSInteger parent, NSMutableArray<NSMutableDictionary *> *nodes, int depth) {
+  if (nodes.count >= AX_MAX_NODES || depth > AX_MAX_DEPTH) return;
+  id tr = el.translation;
+  ((void (*)(id, SEL, id))objc_msgSend)(tr, sel_registerName("setBridgeDelegateToken:"), AX_TOKEN);
+  if ([axSeen containsObject:tr]) return;
+  [axSeen addObject:tr];
+  // 一个一个读：同一个元素的属性同时读，翻译层里它的缓存会被几个线程同时写，进程会崩（2026-12-29 实测，150 次里崩 2 次）
+  NSString *role, *label, *ident, *value;
+  NSRect frame = NSZeroRect;
+  BOOL enabled = YES;
+  NSArray *kids;
+  @try {
+    role = axString(el.accessibilityRole);
+    label = axString(el.accessibilityLabel);
+    ident = axString(el.accessibilityIdentifier);
+    value = axString(el.accessibilityValue);
+    frame = el.accessibilityFrame;
+    enabled = el.isAccessibilityEnabled;
+    kids = el.accessibilityChildren;
+  } @catch (NSException *e) {
+    // 元素在读的时候没了（界面正在变）：没读到的属性当作没有
+  }
+  if (!isfinite(frame.origin.x) || !isfinite(frame.origin.y) || !isfinite(frame.size.width) || !isfinite(frame.size.height)) frame = NSZeroRect;
+  NSMutableDictionary *d = [@{@"role": role ?: @"", @"frame": axFrameJSON(frame), @"enabled": @(enabled), @"parent": @(parent)} mutableCopy];
+  if (label.length) d[@"label"] = label;
+  if (ident.length) d[@"id"] = ident;
+  if (value.length) d[@"value"] = value;
+  NSInteger me = (NSInteger)nodes.count;
+  [nodes addObject:d];
+  [axTrans addObject:tr];
+  [axFrames addObject:[NSValue valueWithRect:frame]];
+  [axKids addObject:@(kids.count)];
+  for (id c in kids) axWalk(c, me, nodes, depth + 1);
+}
+
+// 横屏时把 from 之后的元素统一成界面方向的坐标。一个进程的元素报的是哪套坐标，拿它几个最末一层的元素问出来：
+// 按两套坐标各算一次元素中间的位置去查，查回这个元素的那套就是。问不出来（被别的东西挡着）时按实测到的规律：前台 App 是界面方向的，别的进程是竖着时的
+static void axNormalize(NSMutableArray<NSMutableDictionary *> *nodes, NSUInteger from) {
+  if (!axRotation) return;
+  NSInteger rootPid = ((int (*)(id, SEL))objc_msgSend)(axTrans[0], sel_registerName("pid"));
+  for (NSUInteger i = from; i < nodes.count; i++) {
+    NSNumber *pid = @(((int (*)(id, SEL))objc_msgSend)(axTrans[i], sel_registerName("pid")));
+    if (axPanelSpace[pid]) continue;
+    int panel = 0, interface = 0, asked = 0;
+    for (NSUInteger k = i; k < nodes.count && asked < 3; k++) {
+      NSRect f = axFrames[k].rectValue;
+      if (axKids[k].unsignedIntegerValue || NSIsEmptyRect(f) || ![pid isEqual:@(((int (*)(id, SEL))objc_msgSend)(axTrans[k], sel_registerName("pid")))]) continue;
+      asked++;
+      CGPoint mid = CGPointMake(NSMidX(f), NSMidY(f));
+      if ([axHit(axToPanel(mid)) isEqual:axTrans[k]]) interface++;
+      else if ([axHit(mid) isEqual:axTrans[k]]) panel++;
+    }
+    axPanelSpace[pid] = @(panel != interface ? panel > interface : pid.integerValue != rootPid);
+  }
+  // 最上面的应用元素不换：它报的一直是界面方向的整块屏幕
+  for (NSUInteger i = MAX(from, 1); i < nodes.count; i++) {
+    NSNumber *pid = @(((int (*)(id, SEL))objc_msgSend)(axTrans[i], sel_registerName("pid")));
+    if (!axPanelSpace[pid].boolValue) continue;
+    NSRect f = axFromPanel(axFrames[i].rectValue);
+    axFrames[i] = [NSValue valueWithRect:f];
+    nodes[i][@"frame"] = axFrameJSON(f);
+  }
+}
+
+// 一个组报告自己没有子元素，里面却可能有：NSH 的底部弹层就是这样（一个带名字的语义组，自己不是元素），里面的按钮只有按位置查才查得到
+// （2026-12-29 iOS 27.0 长桥 App 实测，Maestro 在同一屏上看到的就是按位置查出来的这几个）。在这样的组里按格子逐个位置查一遍，
+// 查到的新元素接在后面，算作这个组的子元素。
+static void axProbe(NSMutableArray<NSMutableDictionary *> *nodes, NSRect screen) {
+  NSUInteger budget = AX_PROBE_MAX, known = nodes.count;
+  for (NSUInteger g = 0; g < known && budget; g++) {
+    if (![nodes[g][@"role"] isEqual:@"AXGroup"] || axKids[g].unsignedIntegerValue) continue;
+    NSRect area = NSIntersectionRect(axFrames[g].rectValue, screen);
+    NSUInteger cols = (NSUInteger)ceil(area.size.width / AX_PROBE_STEP), rows = (NSUInteger)ceil(area.size.height / AX_PROBE_STEP);
+    if (!cols || !rows) continue;
+    NSUInteger n = MIN(cols * rows, budget);
+    budget -= n;
+    NSMutableSet *found = [NSMutableSet set];
+    dispatch_queue_t q = dispatch_queue_create("probe", DISPATCH_QUEUE_CONCURRENT);
+    dispatch_semaphore_t slots = dispatch_semaphore_create(16);
+    dispatch_group_t group = dispatch_group_create();
+    for (NSUInteger i = 0; i < n; i++) {
+      dispatch_semaphore_wait(slots, DISPATCH_TIME_FOREVER);
+      dispatch_group_async(group, q, ^{
+        id o = axHit(axToPanel(CGPointMake(area.origin.x + (i % cols + 0.5) * AX_PROBE_STEP, area.origin.y + (i / cols + 0.5) * AX_PROBE_STEP)));
+        if (o) @synchronized (found) { [found addObject:o]; }
+        dispatch_semaphore_signal(slots);
+      });
+    }
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    NSUInteger from = nodes.count;
+    // 外层的元素读的时候带上它下面的，轮到里面的时自己跳过（axWalk 认 axSeen）
+    for (id o in found) axWalk(axElement(o), (NSInteger)g, nodes, 1);
+    axNormalize(nodes, from);
+    // 查到的先后是乱的：都直接挂在这个组下面时，按从上到下、从左到右排好
+    BOOL flat = YES;
+    for (NSUInteger i = from; i < nodes.count; i++) if ([nodes[i][@"parent"] integerValue] != (NSInteger)g) flat = NO;
+    if (!flat) continue;
+    NSArray *sorted = [[nodes subarrayWithRange:NSMakeRange(from, nodes.count - from)] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+      NSComparisonResult y = [a[@"frame"][1] compare:b[@"frame"][1]];
+      return y != NSOrderedSame ? y : [a[@"frame"][0] compare:b[@"frame"][0]];
+    }];
+    [nodes replaceObjectsInRange:NSMakeRange(from, sorted.count) withObjectsFromArray:sorted];
+  }
+}
+
+static int treeMain(int rotation, double widthPx, double heightPx) {
+  if (!dlopen("/System/Library/PrivateFrameworks/AccessibilityPlatformTranslation.framework/AccessibilityPlatformTranslation", RTLD_NOW))
+    fail(@"这个版本的 macOS 上读不了 iOS 模拟器的界面元素（没有 AccessibilityPlatformTranslation）");
+  axTranslator = CALL(objc_getClass("AXPTranslator"), "sharedInstance");
+  SEL front = sel_registerName("frontmostApplicationWithDisplayId:bridgeDelegateToken:");
+  if (![axTranslator respondsToSelector:front] || ![axTranslator respondsToSelector:sel_registerName("setBridgeTokenDelegate:")] ||
+      ![axTranslator respondsToSelector:sel_registerName("objectAtPoint:displayId:bridgeDelegateToken:")] ||
+      ![device respondsToSelector:sel_registerName("sendAccessibilityRequestAsync:completionQueue:completionHandler:")])
+    fail(@"这个版本的 Xcode 或 macOS 上读不了 iOS 模拟器的界面元素（要用的接口变了）");
+  double scale = [[CALL(device, "deviceType") valueForKey:@"mainScreenScale"] doubleValue];
+  if (!(scale > 0) || !(widthPx > 0) || !(heightPx > 0)) fail(@"读不到这台模拟器的屏幕大小");
+  axRotation = rotation;
+  axPanel = NSMakeSize(widthPx / scale, heightPx / scale);
+  static AXBridge *bridge;
+  bridge = [AXBridge new];
+  ((void (*)(id, SEL, id))objc_msgSend)(axTranslator, sel_registerName("setBridgeTokenDelegate:"), bridge);
+  id app = ((id (*)(id, SEL, uint32_t, id))objc_msgSend)(axTranslator, front, 0, AX_TOKEN);
+  if (!app) fail(@"模拟器没有给出前台 App 的界面元素（没开机，或者正在启动）");
+  axSeen = [NSMutableSet set];
+  axTrans = [NSMutableArray array];
+  axFrames = [NSMutableArray array];
+  axKids = [NSMutableArray array];
+  axPanelSpace = [NSMutableDictionary dictionary];
+  NSMutableArray<NSMutableDictionary *> *nodes = [NSMutableArray array];
+  axWalk(axElement(app), -1, nodes, 0);
+  axNormalize(nodes, 0);
+  axProbe(nodes, rotation % 180 ? NSMakeRect(0, 0, axPanel.height, axPanel.width) : NSMakeRect(0, 0, axPanel.width, axPanel.height));
+  NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"scale": @(scale), @"nodes": nodes} options:0 error:nil];
+  writeAll(json.bytes, json.length);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     // Node 给子进程的 stdio 是非阻塞的：管道写满时 write 返回 EAGAIN，会被当成网关走了而退出。改回阻塞
@@ -600,7 +846,14 @@ int main(int argc, char **argv) {
     inputQ = dispatch_queue_create("input", DISPATCH_QUEUE_SERIAL);
     if (argc < 3) fail(@"用法：simhelper <Developer 目录> <UDID>");
     NSString *dev = @(argv[1]);
+    treeMode = argc > 3 && !strcmp(argv[3], "tree");
     if (!dlopen("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator", RTLD_NOW)) fail(@"找不到 CoreSimulator（Xcode 没装好或没启动过一次）");
+    if (treeMode) {
+      device = findDevice(dev, @(argv[2]));
+      if (!device) fail(@"找不到这台模拟器");
+      if (argc < 7) fail(@"用法：simhelper <Developer 目录> <UDID> tree <方向> <宽> <高>");
+      return treeMain(atoi(argv[4]), atof(argv[5]), atof(argv[6]));
+    }
     NSMutableArray<NSString *> *tried = [NSMutableArray array];
     void *skh = loadSimulatorKit(dev, tried);
     if (!skh) fail([NSString stringWithFormat:@"找不到 SimulatorKit（这个版本的 Xcode 可能还不支持），找过：%@", [tried componentsJoinedByString:@"、"]]);

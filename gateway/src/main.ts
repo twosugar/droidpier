@@ -43,6 +43,7 @@ import { parseCli, USAGE, versionLine } from "./cli.ts";
 import { createMcpServer } from "./mcp.ts";
 import { listenMcp, pipeMcp } from "./mcp-socket.ts";
 import { createMcpTools, MCP_INSTRUCTIONS } from "./mcp-tools.ts";
+import { createDeviceOps } from "./device-ops.ts";
 import { checkPortFirst, explainBusyPort } from "./already-running.ts";
 import { cleanStaleUploads } from "./upload-temp.ts";
 import { realRotateIo, realServiceDeps, rotateLog, SERVICE_LABEL, serviceLabel, serviceLogs, serviceStart, serviceStatus, serviceStop } from "./service.ts";
@@ -275,7 +276,9 @@ const iosInspectorFor = (udid: string) => {
 };
 // 有页面连着才定时读列表（startServer 的 onPages）：每次读要跑 simctl，没人看时不用一直跑。先读一次，第一个页面连上时就有列表
 void iosSims.refresh();
-const spawnSimHelper = createHelperSpawner({ source: helperSourcePath(STANDALONE), cacheDir: iosHelperCacheDir(), log: note });
+const simHelper = createHelperSpawner({ source: helperSourcePath(STANDALONE), cacheDir: iosHelperCacheDir(), log: note });
+// MCP 读界面元素、打开链接、启动和结束 App
+const deviceOps = createDeviceOps({ adb: (id, args, timeoutMs) => adb.long(id)(args, timeoutMs), simctl, iosTree: simHelper.tree });
 
 /** 真机会话用到的 adb 操作，按设备 id 绑定。 */
 const phoneDeps = (id: string): PhoneDeps => ({
@@ -319,7 +322,7 @@ async function discover(avdName?: string): Promise<EmulatorSession | null> {
       note(`读不到 ${name} 的屏幕圆角：${e.message}`);
       return [];
     });
-    const s = await connectIosSim(avdName, name, { spawnHelper: spawnSimHelper, ...simctlDeviceOps(avdName), homeButton: hasHomeButton(deviceType), screens, log: note });
+    const s = await connectIosSim(avdName, name, { spawnHelper: simHelper.spawn, ...simctlDeviceOps(avdName), homeButton: hasHomeButton(deviceType), screens, log: note });
     keep(s);
     note(`已连接 iOS 模拟器 ${name}（${s.device.width}x${s.device.height}）`);
     s.onClosed(() => note(`iOS 模拟器 ${name} 已断开`));
@@ -388,6 +391,7 @@ srv = await startServer({
   logcat,
   apps,
   logcatRead,
+  deviceOps,
   proxy: { check: (id) => checkProxy({ exec: adb.device(id) }), clear: (id, expected) => clearProxy({ exec: adb.device(id) }, expected) },
   version: VERSION,
   service,

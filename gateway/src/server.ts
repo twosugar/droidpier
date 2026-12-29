@@ -18,6 +18,7 @@ import type { EmulatorSession } from "./emulator.ts";
 import type { IosInspector } from "./ios-inspector.ts";
 import { clientLabel, type McpClient } from "./mcp.ts";
 import type { McpDeps } from "./mcp-tools.ts";
+import type { DeviceOps } from "./device-ops.ts";
 import { resizePng } from "./png-resize.ts";
 import { createSharedChannel, type ConsumerKind } from "./shared-channel.ts";
 import { webkitCdp } from "./webkit-cdp.ts";
@@ -298,6 +299,8 @@ export async function startServer(opts: {
   apps?: (id: string) => Promise<{ foreground: string | null; apps: string[] }>;
   /** WebMCP 读日志：导出这台设备最近的 logcat，按条件取最后 limit 行。 */
   logcatRead?: (id: string, f: LogFilter, limit: number) => Promise<LogLine[]>;
+  /** MCP 读界面元素、打开链接、启动和结束 App（gateway/src/device-ops.ts）；不传时这几个工具回「网关不支持」。 */
+  deviceOps?: DeviceOps;
   /** 检测、清除这台设备的全局 HTTP 代理（gateway/src/proxy-check.ts）；不传时回「网关不支持」。 */
   proxy?: { check(id: string): Promise<ProxyState>; clear(id: string, expected: string): Promise<"cleared" | "changed" | "failed"> };
 }): Promise<{
@@ -2170,6 +2173,10 @@ export async function startServer(opts: {
     if (!s.caps.clipboard) throw new Error("这台设备读写不了剪贴板");
     return s;
   };
+  const mcpOps = () => {
+    if (!opts.deviceOps) throw new Error("网关不支持这个操作");
+    return opts.deviceOps;
+  };
   const mcp: McpDeps = {
     devices: async () => {
       const { selected, shown } = await mcpShown();
@@ -2194,6 +2201,13 @@ export async function startServer(opts: {
       if (!hasLogs(s)) throw new Error(NO_ADB.zh);
       return opts.logcatRead(s.id, f, limit);
     },
+    uiTree: async (dev) => {
+      const s = await mcpNeed(dev);
+      return mcpOps().uiTree(s.id, s.device, s.rotation);
+    },
+    openUrl: async (dev, url) => mcpOps().openUrl((await mcpNeed(dev)).id, url),
+    launchApp: async (dev, app) => mcpOps().launchApp((await mcpNeed(dev)).id, app),
+    terminateApp: async (dev, app) => mcpOps().terminateApp((await mcpNeed(dev)).id, app),
     resize: resizePng,
     used: (dev, who) => {
       let users = aiUsers.get(dev);
