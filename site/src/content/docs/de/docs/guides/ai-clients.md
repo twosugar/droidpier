@@ -1,7 +1,7 @@
 ---
 title: KI-Clients (MCP)
 description: Lässt einen KI-Client wie Claude Code über den MCP-Server des Gateways die Geräte bedienen, die die Seite zeigt, und deren H5-Seiten debuggen.
-sourceHash: 3acddfa239f3
+sourceHash: 00d83711ced9
 ---
 
 `droidpier mcp` verbindet einen KI-Client, der das Model Context Protocol (MCP) spricht, wie Claude Code, mit dem Gateway. Der Client kann dann die Geräte verwenden, die die Seite zeigt: die Elemente auf dem Bildschirm lesen und eines über seinen Text oder seine ID antippen, Screenshots machen, wischen, Text eingeben und Tasten drücken, Links öffnen, Apps starten und beenden, Logs und die Zwischenablage lesen und H5-Seiten debuggen (sie auflisten, JavaScript in einer ausführen, ihre Konsole lesen).
@@ -39,6 +39,7 @@ Wenn das Gateway auf einem anderen Port läuft, fügen Sie ihn hinzu: `droidpier
 
 | Tool | Funktion |
 |---|---|
+| `name_session` | Sagt in wenigen Worten, was diese KI-Sitzung gerade tut. Die Seite zeigt es über den Geräten, die die Sitzung verwendet. |
 | `list_devices` | Die Geräte, die die Seite zeigt, eines pro Kachel, wenn sie nebeneinander stehen: ID, Name, Plattform (`android` oder `ios`), Art, Bildschirmgröße in Pixeln, Drehung und welches ausgewählt ist. |
 | `device_status` | Dasselbe für ein einzelnes Gerät. |
 | `screenshot` | Der Gerätebildschirm als PNG-Bild, mit seiner Größe in Pixeln. Wenn `device` auf `all` gesetzt ist, ein Bild für jedes Gerät, das die Seite zeigt, jeweils mit Namen, um sie zu vergleichen. |
@@ -99,7 +100,14 @@ Die Seiten sind die, die das Gerät einem Debugger sehen lässt:
 
 ## Sehen, welche KI-Sitzung ein Gerät verwendet {#seeing-which-ai-session-uses-a-device}
 
-Während ein KI-Client ein Gerät verwendet, zeigt die Seite die Sitzung über diesem Gerät: ein Robotersymbol und einen Namen wie `claude-code · my-app`, den Client und den Ordner, in dem er läuft. Zwei Sitzungen auf einem Gerät werden beide aufgeführt; so bemerken Sie, wenn zwei gegeneinander arbeiten.
+Während ein KI-Client ein Gerät verwendet, zeigt die Seite die Sitzung über diesem Gerät, neben einem Robotersymbol, damit Sie erkennen, um welche Ihrer KI-Sitzungen es sich handelt:
+
+- Was die Sitzung nach eigener Angabe gerade tut, z. B. `Einzahlungsseite prüfen`. Der Client wird angewiesen, dies mit `name_session` anzugeben, bevor er ein Gerät verwendet; ein Client, der das nicht tut, wird mit seinem Namen und dem Ordner angezeigt, in dem er läuft, z. B. `claude-code · my-app`. Ein temporärer Ordner oder Ihr Benutzerordner wird weggelassen, da sich Sitzungen daran nicht unterscheiden lassen.
+- Das Letzte, was sie auf diesem Gerät getan hat, z. B. `tap "Wealth"` oder `screenshot`, und nach einer Minute, vor wie vielen Minuten, z. B. `3m`. Vergleichen Sie es mit dem Schritt, der gerade in Ihrer Sitzung läuft. Eingegebener Text, Skripte und der Teil eines Links nach `?` werden nicht angezeigt.
+
+Den Titel, den Ihr Client für die Sitzung anzeigt, erhält das Gateway nicht, daher kann die Seite ihn nicht anzeigen.
+
+Zwei Sitzungen auf einem Gerät werden beide aufgeführt; so bemerken Sie, wenn zwei gegeneinander arbeiten.
 
 Die Markierung verschwindet, wenn der Client die Verbindung trennt, oder zehn Minuten nachdem er das Gerät zuletzt verwendet hat. Nur die Geräteliste anzusehen zählt nicht als Verwendung eines Geräts.
 

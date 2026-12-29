@@ -7,6 +7,7 @@ import net from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
 import { startServer, type AvdOps, type DebugDeps, type SetupOps } from "../src/server.ts";
 import type { McpDeps } from "../src/mcp-tools.ts";
+import type { McpClient } from "../src/mcp.ts";
 import type { CdpClient } from "../src/cdp.ts";
 import type { AvdCatalog, EnvMissing, WebViewPage } from "../../shared/protocol.ts";
 import { cachedSession } from "../src/session-cache.ts";
@@ -3953,7 +3954,7 @@ test("nshApps：网关没配 nsh 时说不支持", async (t) => {
 });
 
 /** 几台 AVD，每台一个会话；用真的 cachedSession 接上 use 和 view。 */
-async function splitSetup(t: import("node:test").TestContext) {
+async function splitSetup(t: import("node:test").TestContext, more: Partial<Parameters<typeof startServer>[0]> = {}) {
   const device = (name: string, serial: number) => {
     const s = new FakeSession();
     s.avdName = name;
@@ -3963,7 +3964,7 @@ async function splitSetup(t: import("node:test").TestContext) {
   };
   const devices: Record<string, FakeSession> = { A: device("A", 5554), B: device("B", 5556) };
   const get = cachedSession(async (name) => devices[name ?? "A"] ?? null);
-  const { connect, srv } = await setup(t, null, get, { ...fakeAvd({}).ops, use: get.use, view: get.view });
+  const { connect, srv } = await setup(t, null, get, { ...fakeAvd({}).ops, use: get.use, view: get.view }, undefined, undefined, more);
   const main = await connect();
   hello(main);
   await until(() => main.msgs.some((m) => m.t === "ready"));
@@ -4116,6 +4117,29 @@ test("AI 会话用了哪台设备，页面就收到它的名字；会话断开�
   now += 2 * 60_000;
   await until(() => lists().length === 4);
   assert.deepEqual(lists().at(-1), []);
+});
+
+test("AI 会话的标记带上它在每台设备上最近做的操作，过了整分钟写上几分钟；AI 说了在做什么就马上换上", async (t) => {
+  let now = 1_000_000;
+  const { devices, view, main, srv } = await splitSetup(t, { now: () => now });
+  const b = await view("B");
+  await until(() => readyIds(b).length === 1);
+  const last = () => main.msgs.filter((m) => m.t === "aiSessions").at(-1)?.list;
+  void devices;
+  const omp: McpClient = { client: "omp-coding-agent", dir: "/private/tmp", doing: 'tap "Wealth"' };
+  srv.mcp.used("emulator-5554", omp);
+  omp.doing = "screenshot";
+  srv.mcp.used("emulator-5556", omp);
+  // 目录是临时目录，认不出会话，不写；两台设备各标各的操作
+  await until(() => last()?.length === 2);
+  assert.deepEqual(last(), [{ device: "emulator-5554", label: 'omp-coding-agent · tap "Wealth"' }, { device: "emulator-5556", label: "omp-coding-agent · screenshot" }]);
+  now += 125_000;
+  await until(() => last()?.[0].label.endsWith("2m"));
+  assert.deepEqual(last().map((x: { label: string }) => x.label), ['omp-coding-agent · tap "Wealth" · 2m', "omp-coding-agent · screenshot · 2m"]);
+  omp.task = "查蚂蚁未关闭的工单";
+  srv.mcp.named(omp);
+  await until(() => last()?.[0].label.startsWith("查蚂蚁"));
+  assert.equal(last()[1].label, "查蚂蚁未关闭的工单 · screenshot · 2m · omp-coding-agent");
 });
 
 test("onPages：第一个页面连上时报 true，最后一个走了才报 false", async (t) => {

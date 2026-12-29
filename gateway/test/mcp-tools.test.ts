@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createMcpTools, type McpDeps, type McpDevice } from "../src/mcp-tools.ts";
+import { createMcpTools, describeCall, type McpDeps, type McpDevice } from "../src/mcp-tools.ts";
 import type { McpClient } from "../src/mcp.ts";
 import type { CdpClient } from "../src/cdp.ts";
 import type { LogFilter } from "../../shared/logcat.ts";
@@ -62,6 +62,7 @@ function setup(webkit: boolean, handle: (method: string, params: any) => any = (
     clips: new Map<string, string>(),
     resized: [] as string[],
     used: [] as string[],
+    named: [] as string[],
     logAsks: [] as Array<{ dev: string; f: LogFilter; limit: number }>,
     touchError: null as Error | null,
     /** 每台设备的界面元素；没给的设备读不出来。 */
@@ -104,12 +105,40 @@ function setup(webkit: boolean, handle: (method: string, params: any) => any = (
     terminateApp: async (dev, app) => void state.opened.push(`${dev} terminate ${app}`),
     resize: async (_png, width, height) => (state.resized.push(`${width}x${height}`), png(width, height, 1)),
     used: (dev, who) => void state.used.push(`${dev} ${who.client}`),
+    named: (who) => void state.named.push(`${who.task}`),
   };
   const tools = createMcpTools(deps, { findWaitMs });
   const run = (name: string, args: Record<string, unknown> = {}) => tools.find((t) => t.name === name)!.run(args, ME);
-  return { f, run, connects: () => connects, deps, state };
+  return { f, run, tools, connects: () => connects, deps, state };
 }
 const text = (c: Array<{ type: string; text?: string }>) => c.map((x) => x.text).join("\n");
+
+test("name_session：记下这个会话在做什么并通知页面，太长的截短；每次调工具记下它刚做的操作，输入的文字不记", async () => {
+  const s = setup(false);
+  const who = { client: "omp" } as import("../src/mcp.ts").McpClient;
+  const call = (name: string, args: Record<string, unknown>) => s.tools.find((t) => t.name === name)!.run(args, who);
+  await call("name_session", { name: `  查蚂蚁未关闭的工单${"很长".repeat(30)}` });
+  assert.equal(who.task?.length, 40);
+  assert.ok(who.task?.startsWith("查蚂蚁未关闭的工单"));
+  assert.deepEqual(s.state.named, [who.task]);
+  assert.equal(who.doing, undefined, "起名字不算一步操作");
+  await assert.rejects(call("name_session", { name: " " }), /name 要是一段文字/);
+  await call("type_text", { text: "my-password" });
+  assert.equal(who.doing, "type_text");
+  await call("press_key", { key: "GoBack" });
+  assert.equal(who.doing, "press_key GoBack");
+});
+
+test("describeCall：认得出这一步的参数才带上，链接不带问号后面的部分", () => {
+  assert.equal(describeCall("tap", { text: "Wealth" }), 'tap "Wealth"');
+  assert.equal(describeCall("tap", { text: "一段很长很长很长很长很长很长很长的按钮文字" }), 'tap "一段很长很长很长很长很长很长很长的按钮文…"');
+  assert.equal(describeCall("tap", { id: "com.a:id/btn_login" }), "tap #btn_login");
+  assert.equal(describeCall("tap", { x: 120, y: 300 }), "tap 120,300");
+  assert.equal(describeCall("open_url", { url: "lb://deposit/records?token=secret" }), "open_url lb://deposit/records");
+  assert.equal(describeCall("launch_app", { app: "com.example.app" }), "launch_app com.example.app");
+  assert.equal(describeCall("evaluate", { expression: "document.cookie" }), "evaluate");
+  assert.equal(describeCall("ui_tree", {}), "ui_tree");
+});
 
 test("device_status 说选中的设备；没有设备时直接说没连", async () => {
   const s = setup(false);

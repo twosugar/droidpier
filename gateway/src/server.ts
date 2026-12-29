@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { mkdtemp, open, readFile, rm, type FileHandle } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import { LatestFrame } from "./latest-frame.ts";
@@ -392,9 +392,10 @@ export async function startServer(opts: {
   };
   // 页面最近一次接上的、分屏里选中的设备：MCP 操作的「当前设备」就是它
   let lastShown: EmulatorSession | null = null;
-  // 在用设备的 AI 会话（MCP 连接）：设备 id → 会话 → 它最近一次用这台设备的时间。页面在设备上方标出来
-  const aiUsers = new Map<string, Map<McpClient, number>>();
-  const aiList = () => [...aiUsers].flatMap(([device, users]) => [...users.keys()].map((who) => ({ device, label: clientLabel(who) })));
+  // 在用设备的 AI 会话（MCP 连接）：设备 id → 会话 → 它最近一次用这台设备的时间和做的操作。页面在设备上方标出来
+  const aiUsers = new Map<string, Map<McpClient, { at: number; doing?: string }>>();
+  const aiList = () => [...aiUsers].flatMap(([device, users]) =>
+    [...users].map(([who, last]) => ({ device, label: clientLabel({ ...who, doing: last.doing }, { home: homedir(), idleMs: now() - last.at }) })));
   let aiSent = "[]";
   const syncAi = () => {
     const list = aiList();
@@ -407,7 +408,7 @@ export async function startServer(opts: {
   const dropIdleAi = () => {
     const before = now() - AI_IDLE_MS;
     for (const [dev, users] of aiUsers) {
-      for (const [who, at] of users) if (at < before) users.delete(who);
+      for (const [who, last] of users) if (last.at < before) users.delete(who);
       if (!users.size) aiUsers.delete(dev);
     }
     syncAi();
@@ -2209,10 +2210,11 @@ export async function startServer(opts: {
     launchApp: async (dev, app) => mcpOps().launchApp((await mcpNeed(dev)).id, app),
     terminateApp: async (dev, app) => mcpOps().terminateApp((await mcpNeed(dev)).id, app),
     resize: resizePng,
+    named: () => syncAi(),
     used: (dev, who) => {
       let users = aiUsers.get(dev);
       if (!users) aiUsers.set(dev, (users = new Map()));
-      users.set(who, now());
+      users.set(who, { at: now(), doing: who.doing });
       syncAi();
     },
     pages: async (dev) => {

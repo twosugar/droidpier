@@ -1,7 +1,7 @@
 ---
 title: Clientes de IA (MCP)
 description: Permite que um cliente de IA, como o Claude Code, opere os dispositivos que a página mostra e depure as páginas H5 deles, através do servidor MCP do gateway.
-sourceHash: 3acddfa239f3
+sourceHash: 00d83711ced9
 ---
 
 `droidpier mcp` conecta um cliente de IA que fala o Model Context Protocol (MCP), como o Claude Code, ao gateway. O cliente pode então usar os dispositivos que a página mostra: ler os elementos na tela e tocar em um deles pelo texto ou id, tirar screenshots, deslizar, digitar e pressionar teclas, abrir links, iniciar e encerrar apps, ler os logs e a área de transferência, e depurar páginas H5 (listá-las, executar JavaScript em uma delas, ler o console dela).
@@ -39,6 +39,7 @@ Se o gateway rodar em outra porta, adicione: `droidpier mcp --port 7310`.
 
 | Ferramenta | O que faz |
 |---|---|
+| `name_session` | Diz em poucas palavras o que esta sessão de IA está fazendo. A página mostra isso acima dos dispositivos que a sessão usa. |
 | `list_devices` | Os dispositivos que a página mostra, um por bloco quando estão lado a lado: id, nome, plataforma (`android` ou `ios`), tipo, tamanho da tela em pixels, rotação e qual está selecionado. |
 | `device_status` | O mesmo para um único dispositivo. |
 | `screenshot` | A tela do dispositivo como imagem PNG, com o tamanho em pixels. Com `device` definido como `all`, uma imagem para cada dispositivo que a página mostra, cada uma com o nome dele, para compará-las. |
@@ -99,7 +100,14 @@ As páginas são as que o dispositivo permite que um depurador veja:
 
 ## Vendo qual sessão de IA usa um dispositivo {#seeing-which-ai-session-uses-a-device}
 
-Enquanto um cliente de IA usa um dispositivo, a página mostra a sessão acima desse dispositivo: um ícone de robô e um nome como `claude-code · my-app`, o cliente e a pasta em que ele roda. Duas sessões em um mesmo dispositivo aparecem ambas na lista, e é assim que você percebe que duas delas estão atrapalhando uma à outra.
+Enquanto um cliente de IA usa um dispositivo, a página mostra a sessão acima desse dispositivo, ao lado de um ícone de robô, para que você saiba qual das suas sessões de IA é aquela:
+
+- O que a sessão diz que está fazendo, como `Conferir a página de depósito`. O cliente é instruído a dizer isso com `name_session` antes de usar um dispositivo; um cliente que não faz isso aparece com o nome dele e a pasta em que ele roda, como `claude-code · my-app`. Uma pasta temporária ou a sua pasta pessoal fica de fora, já que não ajuda a distinguir as sessões.
+- A última coisa que ela fez nesse dispositivo, como `tap "Wealth"` ou `screenshot`, e, depois de um minuto, há quantos minutos foi, como `3m`. Compare com o passo em execução na sua sessão. Texto digitado, scripts e a parte de um link depois de `?` não são mostrados.
+
+O título que o seu cliente mostra para a sessão não chega ao gateway, então a página não tem como mostrá-lo.
+
+Duas sessões em um mesmo dispositivo aparecem ambas na lista, e é assim que você percebe que duas delas estão atrapalhando uma à outra.
 
 A marca some quando o cliente se desconecta, ou dez minutos depois da última vez que ele usou esse dispositivo. Consultar apenas a lista de dispositivos não conta como usar um dispositivo.
 

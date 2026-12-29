@@ -38,6 +38,7 @@ If the gateway runs on another port, add it: `droidpier mcp --port 7310`.
 
 | Tool | What it does |
 |---|---|
+| `name_session` | Says in a few words what this AI session is doing. The page shows it above the devices the session uses. |
 | `list_devices` | The devices the page shows, one per tile when they are side by side: id, name, platform (`android` or `ios`), kind, screen size in pixels, rotation, and which one is selected. |
 | `device_status` | The same for one device. |
 | `screenshot` | The device screen as a PNG image, with its size in pixels. With `device` set to `all`, one image for each device the page shows, each named, to compare them. |
@@ -98,7 +99,14 @@ The pages are the ones the device lets a debugger see:
 
 ## Seeing which AI session uses a device
 
-While an AI client uses a device, the page shows the session above that device: a robot icon and a name such as `claude-code · my-app`, the client and the folder it runs in. Two sessions on one device are both listed, which is how you notice two of them working against each other.
+While an AI client uses a device, the page shows the session above that device, next to a robot icon, so that you can tell which of your AI sessions it is:
+
+- What the session says it is doing, such as `Check the deposit page`. The client is told to say so with `name_session` before it uses a device; a client that does not is shown by its name and the folder it runs in, such as `claude-code · my-app`. A temporary folder or your home folder is left out, since it does not tell sessions apart.
+- The last thing it did on that device, such as `tap "Wealth"` or `screenshot`, and after a minute how many minutes ago, such as `3m`. Compare it with the step running in your session. Typed text, scripts and the part of a link after `?` are not shown.
+
+The title your client shows for the session does not reach the gateway, so the page cannot show it.
+
+Two sessions on one device are both listed, which is how you notice two of them working against each other.
 
 The mark goes when the client disconnects, or ten minutes after it last used that device. Looking at the device list alone does not count as using a device.
 

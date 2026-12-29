@@ -1,7 +1,7 @@
 ---
 title: Clients IA (MCP)
 description: Permet à un client IA, comme Claude Code, de piloter les périphériques affichés par la page et de déboguer leurs pages H5, via le serveur MCP de la passerelle.
-sourceHash: 3acddfa239f3
+sourceHash: 00d83711ced9
 ---
 
 `droidpier mcp` connecte un client IA qui parle le Model Context Protocol (MCP), comme Claude Code, à la passerelle. Le client peut alors utiliser les périphériques affichés par la page : lire les éléments à l'écran et en toucher un par son texte ou son id, prendre des captures d'écran, balayer, saisir du texte et appuyer sur des touches, ouvrir des liens, lancer et arrêter des applications, lire les journaux et le presse-papiers, et déboguer les pages H5 (les lister, exécuter du JavaScript dans l'une d'elles, lire sa console).
@@ -39,6 +39,7 @@ Si la passerelle tourne sur un autre port, ajoutez-le : `droidpier mcp --port 73
 
 | Outil | Ce qu'il fait |
 |---|---|
+| `name_session` | Indique en quelques mots ce que fait cette session IA. La page l'affiche au-dessus des périphériques que la session utilise. |
 | `list_devices` | Les périphériques affichés par la page, un par tuile lorsqu'ils sont côte à côte : id, nom, plateforme (`android` ou `ios`), type, taille d'écran en pixels, rotation, et lequel est sélectionné. |
 | `device_status` | La même chose pour un seul périphérique. |
 | `screenshot` | L'écran du périphérique sous forme d'image PNG, avec sa taille en pixels. Avec `device` à `all`, une image pour chaque périphérique affiché par la page, chacune portant son nom, pour les comparer. |
@@ -99,7 +100,14 @@ Les pages sont celles que le périphérique autorise un débogueur à voir :
 
 ## Voir quelle session IA utilise un périphérique {#seeing-which-ai-session-uses-a-device}
 
-Tant qu'un client IA utilise un périphérique, la page affiche la session au-dessus de ce périphérique : une icône de robot et un nom tel que `claude-code · my-app`, le client et le dossier dans lequel il s'exécute. Deux sessions sur un même périphérique sont toutes deux listées, ce qui vous permet de remarquer que deux d'entre elles se gênent.
+Tant qu'un client IA utilise un périphérique, la page affiche la session au-dessus de ce périphérique, à côté d'une icône de robot, pour que vous sachiez de laquelle de vos sessions IA il s'agit :
+
+- Ce que la session déclare faire, par exemple `Vérifier la page de dépôt`. Le client reçoit pour consigne de l'indiquer avec `name_session` avant d'utiliser un périphérique ; un client qui ne le fait pas est affiché par son nom et le dossier dans lequel il s'exécute, par exemple `claude-code · my-app`. Un dossier temporaire ou votre dossier personnel est omis, car il ne permet pas de distinguer les sessions.
+- La dernière chose qu'elle a faite sur ce périphérique, par exemple `tap "Wealth"` ou `screenshot`, et, au bout d'une minute, depuis combien de minutes, par exemple `3m`. Comparez-la avec l'étape en cours dans votre session. Le texte saisi, les scripts et la partie d'un lien située après `?` ne sont pas affichés.
+
+Le titre que votre client affiche pour la session ne parvient pas à la passerelle ; la page ne peut donc pas l'afficher.
+
+Deux sessions sur un même périphérique sont toutes deux listées, ce qui vous permet de remarquer que deux d'entre elles se gênent.
 
 La marque disparaît lorsque le client se déconnecte, ou dix minutes après sa dernière utilisation de ce périphérique. Consulter seulement la liste des périphériques ne compte pas comme une utilisation.
 

@@ -7,13 +7,32 @@ export type McpContent = { type: "text"; text: string } | { type: "image"; data:
 /**
  * 一条 MCP 连接那头的 AI 会话。client 是它握手时报的名字（clientInfo.name，如 claude-code），
  * dir 是 `droidpier mcp` 的工作目录（gateway/src/mcp-socket.ts 的招呼带来）；两个都没有时是没说身份的客户端。
+ * task 是 AI 自己说的这次在做什么（name_session 工具）；doing 是它最近调的工具（gateway/src/mcp-tools.ts 记下）。
  */
-export type McpClient = { client?: string; dir?: string };
+export type McpClient = { client?: string; dir?: string; task?: string; doing?: string };
 
-/** 页面上标这个会话用的名字：「客户端 · 目录名」。 */
-export function clientLabel(c: McpClient): string {
-  const dir = c.dir?.split("/").filter(Boolean).pop();
-  return [c.client || "AI", dir].filter(Boolean).join(" · ");
+/** AI 说自己在做什么，最多这么多字：页面上设备上方只有一行。 */
+export const TASK_MAX = 40;
+
+/**
+ * 目录名能不能用来认会话：临时目录、根目录、家目录不能。有的客户端由一个公共的后台进程启动 MCP 服务，
+ * 目录就是 /tmp，每个会话都一样（2026-12-29 omp 实测）。
+ */
+function tellingDir(dir: string | undefined, home: string | undefined): string | undefined {
+  if (!dir || dir === home || /^(\/private)?\/(tmp|var\/folders)(\/|$)/.test(dir)) return undefined;
+  return dir.split("/").filter(Boolean).pop();
+}
+
+/**
+ * 页面上标这个会话用的字，用来让人认出是自己开的哪个会话。AI 说了在做什么时是「做什么 · 最近的操作 · 客户端」，
+ * 没说时是「客户端 · 目录名 · 最近的操作」；idleMs 满一分钟时在最近的操作后面写上过了几分钟（如 3m）。
+ * 协议里没有会话的标题，客户端窗口上显示的那个标题这里拿不到。
+ */
+export function clientLabel(c: McpClient, o: { home?: string; idleMs?: number } = {}): string {
+  const mins = Math.floor((o.idleMs ?? 0) / 60_000);
+  const doing = c.doing ? `${c.doing}${mins ? ` · ${mins}m` : ""}` : undefined;
+  const parts = c.task ? [c.task, doing, c.client] : [c.client || "AI", tellingDir(c.dir, o.home), doing];
+  return parts.filter(Boolean).join(" · ");
 }
 
 /** 一个工具。run 抛错时把错误信息当工具失败（isError）回给 AI，不算协议错误。who 是调用它的那条连接。 */
