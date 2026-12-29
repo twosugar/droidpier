@@ -5,6 +5,7 @@ import type { McpClient } from "../src/mcp.ts";
 import type { CdpClient } from "../src/cdp.ts";
 import type { LogFilter } from "../../shared/logcat.ts";
 import type { WebViewPage } from "../../shared/protocol.ts";
+import type { UiNode, UiTree } from "../../shared/ui-tree.ts";
 
 const PAGE: WebViewPage = { socket: "webview_devtools_remote_1", id: "p1", title: "Demo", url: "https://example.com/", visible: true, pkg: "com.example" };
 const BG: WebViewPage = { ...PAGE, id: "p2", title: "", url: "about:blank", visible: false };
@@ -45,7 +46,7 @@ function png(width: number, height: number, tag = 0) {
 }
 const ME: McpClient = { client: "claude-code", dir: "/work/app" };
 
-function setup(webkit: boolean, handle: (method: string, params: any) => any = () => ({})) {
+function setup(webkit: boolean, handle: (method: string, params: any) => any = () => ({}), findWaitMs = 0) {
   const f = fakeCdp(handle);
   let connects = 0;
   const a: McpDevice = { id: "emulator-5554", name: "Pixel 8", platform: webkit ? "ios" : "android", kind: "emulator", width: 1080, height: 2400, rotation: 0, selected: true };
@@ -63,6 +64,9 @@ function setup(webkit: boolean, handle: (method: string, params: any) => any = (
     used: [] as string[],
     logAsks: [] as Array<{ dev: string; f: LogFilter; limit: number }>,
     touchError: null as Error | null,
+    /** 每台设备的界面元素；没给的设备读不出来。 */
+    trees: new Map<string, UiTree>(),
+    opened: [] as string[],
     shotError: new Map<string, Error>(),
   };
   const deps: McpDeps = {
@@ -90,10 +94,18 @@ function setup(webkit: boolean, handle: (method: string, params: any) => any = (
       state.logAsks.push({ dev, f, limit });
       return [{ n: 1, time: "12-29 10:00:00.000", pid: 7, tid: 7, level: "E", tag: "App", msg: "boom" }];
     },
+    uiTree: async (dev) => {
+      const t = state.trees.get(dev);
+      if (!t) throw new Error("界面一直在动（动画、视频），读不到元素");
+      return t;
+    },
+    openUrl: async (dev, url) => void state.opened.push(`${dev} open ${url}`),
+    launchApp: async (dev, app) => void state.opened.push(`${dev} launch ${app}`),
+    terminateApp: async (dev, app) => void state.opened.push(`${dev} terminate ${app}`),
     resize: async (_png, width, height) => (state.resized.push(`${width}x${height}`), png(width, height, 1)),
     used: (dev, who) => void state.used.push(`${dev} ${who.client}`),
   };
-  const tools = createMcpTools(deps);
+  const tools = createMcpTools(deps, { findWaitMs });
   const run = (name: string, args: Record<string, unknown> = {}) => tools.find((t) => t.name === name)!.run(args, ME);
   return { f, run, connects: () => connects, deps, state };
 }
@@ -149,7 +161,7 @@ test("screenshot 的 device 填 all：页面上每台一张，各带设备名；
 
 test("tap：坐标是截图上的像素，换算回设备的像素；没截过图、超出截图范围时不点", async () => {
   const s = setup(false);
-  await assert.rejects(s.run("tap", { x: 10, y: 10 }), /先调 screenshot/);
+  await assert.rejects(s.run("tap", { x: 10, y: 10 }), /先调 ui_tree 或 screenshot/);
   await s.run("screenshot");
   // 截图 706×1568，设备 1080×2400：正中间还是正中间
   await s.run("tap", { x: 353, y: 784, durationMs: 10 });
@@ -172,7 +184,7 @@ test("rotate 等设备报回新方向再回话；转屏后旧截图的坐标不�
   const s = setup(false);
   await s.run("screenshot");
   assert.deepEqual(JSON.parse(text(await s.run("rotate"))), { rotation: 90 });
-  await assert.rejects(s.run("tap", { x: 10, y: 10 }), /转了方向或换了屏幕，重新调 screenshot/);
+  await assert.rejects(s.run("tap", { x: 10, y: 10 }), /转了方向或换了屏幕，重新调 ui_tree 或 screenshot/);
   const shot = JSON.parse(text([(await s.run("screenshot"))[0]]));
   assert.deepEqual([shot.width, shot.height, shot.rotation], [1568, 706, 90]);
   // 顺时针转了 90° 的设备：截图左上角是竖屏面板的左下角
@@ -184,7 +196,128 @@ test("截图那一刻正在转屏（图的横竖和设备方向对不上）：�
   const s = setup(false);
   s.deps.screenshot = async () => png(2400, 1080);
   await assert.rejects(s.run("screenshot"), /Pixel 8 正在转屏/);
-  await assert.rejects(s.run("tap", { x: 1, y: 1 }), /先调 screenshot/);
+  await assert.rejects(s.run("tap", { x: 1, y: 1 }), /先调 ui_tree 或 screenshot/);
+});
+
+const el = (o: Partial<UiNode>): UiNode => ({ type: "TextView", text: "", desc: "", value: "", id: "", bounds: [0, 0, 0, 0], clickable: false, enabled: true, parent: -1, ...o });
+// 1080×2400 的屏：一个只起包裹作用的布局，里面两个同名的「确定」、一个带 id 的图标按钮、一个禁用的按钮
+const SCREEN: UiTree = {
+  width: 1080,
+  height: 2400,
+  nodes: [
+    el({ type: "FrameLayout", id: "com.a:id/root", bounds: [0, 0, 1080, 2400] }),
+    el({ type: "Button", text: "确定", id: "com.a:id/ok", bounds: [100, 1000, 500, 1200], clickable: true, parent: 0 }),
+    el({ type: "Button", text: "确定", id: "com.a:id/ok2", bounds: [600, 1000, 1000, 1200], clickable: true, parent: 0 }),
+    el({ type: "ImageButton", desc: "返回", id: "com.a:id/back", bounds: [0, 100, 153, 253], clickable: true, parent: 0 }),
+    el({ type: "Button", text: "提交订单", bounds: [100, 2000, 980, 2200], clickable: true, enabled: false, parent: 0 }),
+  ],
+};
+
+test("ui_tree：列出屏幕上的元素，范围换成和截图同一套坐标；只起包裹作用的布局不列；没有的字段不给", async () => {
+  const s = setup(false);
+  s.state.trees.set("emulator-5554", SCREEN);
+  // 1080×2400 的图会缩到 706×1568：元素的范围跟着缩
+  assert.deepEqual(JSON.parse(text(await s.run("ui_tree"))), {
+    device: "emulator-5554", name: "Pixel 8", width: 706, height: 1568, rotation: 0,
+    elements: [
+      { type: "Button", text: "确定", id: "com.a:id/ok", bounds: [65, 654, 327, 784], clickable: true },
+      { type: "Button", text: "确定", id: "com.a:id/ok2", bounds: [392, 654, 654, 784], clickable: true },
+      { type: "ImageButton", desc: "返回", id: "com.a:id/back", bounds: [0, 65, 100, 165], clickable: true },
+      { type: "Button", text: "提交订单", bounds: [65, 1307, 641, 1438], clickable: true, disabled: true },
+    ],
+  });
+  assert.deepEqual(s.state.used, ["emulator-5554 claude-code"]);
+});
+
+test("ui_tree 之后不用截图就能按它给的坐标点，和按截图点落在同一个位置", async () => {
+  const s = setup(false);
+  s.state.trees.set("emulator-5554", SCREEN);
+  await s.run("ui_tree");
+  await s.run("tap", { x: 50, y: 115, durationMs: 10 });
+  await s.run("screenshot");
+  await s.run("tap", { x: 50, y: 115, durationMs: 10 });
+  assert.equal(s.state.touches[0], s.state.touches[2]);
+  assert.match(s.state.touches[0], /^emulator-5554 7[67],17[56] down$/);
+});
+
+test("ui_tree：元素太多时只给前面放得下的，说还有几个没给", async () => {
+  const s = setup(false);
+  const many = Array.from({ length: 2000 }, (_, i) => el({ text: `第 ${i} 行 ${"字".repeat(40)}`, bounds: [0, i, 1080, i + 1] }));
+  s.state.trees.set("emulator-5554", { width: 1080, height: 2400, nodes: many });
+  const out = text(await s.run("ui_tree"));
+  const r = JSON.parse(out);
+  assert.ok(out.length < 52_000, `结果 ${out.length} 字`);
+  assert.equal(r.elements.length + r.omitted, 2000);
+  assert.equal(r.elements[0].text.startsWith("第 0 行"), true);
+});
+
+test("tap 给 text 或 id：点那个元素的中间，回话里说点的是哪个；不用先截图", async () => {
+  const s = setup(false);
+  s.state.trees.set("emulator-5554", SCREEN);
+  assert.deepEqual(JSON.parse(text(await s.run("tap", { text: "返回", durationMs: 10 }))), { tapped: { type: "ImageButton", desc: "返回", id: "com.a:id/back", bounds: [0, 65, 100, 165], clickable: true } });
+  // 元素在设备上是 [0,100]–[153,253]，中间约 (76,176)
+  assert.match(s.state.touches[0], /^emulator-5554 7[567],17[567] down$/);
+  assert.match(s.state.touches[1], / up$/);
+  await s.run("tap", { id: "ok2", durationMs: 10 });
+  assert.match(s.state.touches[2], /^emulator-5554 (79\d|80\d),(109\d|110\d) down$/);
+  await s.run("tap", { text: "确定", id: "com.a:id/ok", durationMs: 10 });
+  assert.match(s.state.touches[4], /^emulator-5554 (29\d|30\d),(109\d|110\d) down$/);
+});
+
+test("tap 给 text 或 id：有好几个、一个都没有时不点，列出候选；读不出元素时把原因说出来", async () => {
+  const s = setup(false);
+  s.state.trees.set("emulator-5554", SCREEN);
+  await assert.rejects(s.run("tap", { text: "确定" }), /有 2 个文字是「确定」的元素，没有点[\s\S]*"id":"com\.a:id\/ok"[\s\S]*"id":"com\.a:id\/ok2"/);
+  await assert.rejects(s.run("tap", { text: "提交" }), /没有文字是「提交」的元素，没有点。text、id 要整个相等[\s\S]*"text":"提交订单"/);
+  await assert.rejects(s.run("tap", { id: "nope" }), /没有id 是 nope的元素，没有点。用 ui_tree 看屏幕上有什么/);
+  await assert.rejects(s.run("tap", { text: "确定", x: 1, y: 1 }), /text、id 和 x、y 只给一种/);
+  await assert.rejects(s.run("tap", {}), /给 text 或 id（点界面元素），或者给 x 和 y/);
+  await assert.rejects(s.run("tap", { text: "  " }), /text 要是一段文字/);
+  assert.deepEqual(s.state.touches, []);
+  s.state.trees.clear();
+  await assert.rejects(s.run("tap", { text: "确定" }), /界面一直在动/);
+  await assert.rejects(s.run("ui_tree"), /界面一直在动/);
+});
+
+test("tap 给 text 或 id：元素还没出来时等一会儿，出来了就点；等到头还没有才说找不到，有好几个时不等", async () => {
+  const s = setup(false, undefined, 1500);
+  s.state.trees.set("emulator-5554", { ...SCREEN, nodes: [] });
+  setTimeout(() => s.state.trees.set("emulator-5554", SCREEN), 400);
+  const t0 = Date.now();
+  assert.match(text(await s.run("tap", { text: "返回", durationMs: 10 })), /"desc":"返回"/);
+  assert.ok(Date.now() - t0 >= 300, "界面出来之前在等");
+  assert.equal(s.state.touches.length, 2);
+  const t1 = Date.now();
+  await assert.rejects(s.run("tap", { text: "确定" }), /有 2 个/);
+  assert.ok(Date.now() - t1 < 300, "有好几个时马上说");
+  const t2 = Date.now();
+  await assert.rejects(s.run("tap", { text: "没有这个" }), /没有文字是「没有这个」的元素/);
+  assert.ok(Date.now() - t2 >= 1500, "等到头才说找不到");
+  // 等的时候读不出来（App 还没回应）也接着等：后来读出来了照样点
+  s.state.trees.clear();
+  setTimeout(() => s.state.trees.set("emulator-5554", SCREEN), 400);
+  assert.match(text(await s.run("tap", { id: "back", durationMs: 10 })), /"desc":"返回"/);
+});
+
+test("ui_tree、按元素点：元素的横竖和设备方向对不上（正在转屏）时不给，也不记坐标", async () => {
+  const s = setup(false);
+  s.state.trees.set("emulator-5554", { ...SCREEN, width: 2400, height: 1080 });
+  await assert.rejects(s.run("ui_tree"), /Pixel 8 正在转屏/);
+  await assert.rejects(s.run("tap", { x: 1, y: 1 }), /先调 ui_tree 或 screenshot/);
+});
+
+test("open_url、launch_app、terminate_app 发到指定的设备；链接没带协议时不发", async () => {
+  const s = setup(false);
+  s.state.devices = [s.state.a, s.state.b];
+  await s.run("open_url", { url: " lb://deposit/records " });
+  await s.run("open_url", { device: "SIM-B", url: "https://example.com/a?b=1" });
+  await s.run("launch_app", { device: "SIM-B", app: "com.example.app" });
+  await s.run("terminate_app", { app: "com.example.app" });
+  assert.deepEqual(s.state.opened, ["emulator-5554 open lb://deposit/records", "SIM-B open https://example.com/a?b=1", "SIM-B launch com.example.app", "emulator-5554 terminate com.example.app"]);
+  await assert.rejects(s.run("open_url", { url: "example.com/a" }), /url 要带协议/);
+  await assert.rejects(s.run("open_url", {}), /url 要是一段文字/);
+  await assert.rejects(s.run("launch_app", { app: 3 }), /app 要是一段文字/);
+  assert.equal(s.state.opened.length, 4);
 });
 
 test("swipe：按下、一路移动、抬起；中途发不出去也把手指抬起来", async () => {

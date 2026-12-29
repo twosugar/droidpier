@@ -77,7 +77,7 @@ An unknown option or a stray argument makes `droidpier` exit with a message inst
 
 ### MCP for AI clients
 
-`droidpier mcp` lets an AI client such as Claude Code use the devices the Droidpier page is showing: take screenshots, tap, swipe, type and press keys, read logs and the clipboard, and debug H5 pages (list them, run JavaScript in one, read its console). With several devices side by side, the client can work on each one and screenshot them all to compare. The page shows above each device which AI session is using it. Add it once:
+`droidpier mcp` lets an AI client such as Claude Code use the devices the Droidpier page is showing: read the elements on the screen and tap one by its text or id, take screenshots, swipe, type and press keys, open links, start and stop apps, read logs and the clipboard, and debug H5 pages (list them, run JavaScript in one, read its console). With several devices side by side, the client can work on each one and screenshot them all to compare. The page shows above each device which AI session is using it. Add it once:
 
 ```sh
 claude mcp add droidpier -- droidpier mcp

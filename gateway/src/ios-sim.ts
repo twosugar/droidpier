@@ -11,6 +11,7 @@ import type { DeviceCaps, DeviceScreen, IosCatalog, IosSimInfo, Rotation } from 
 import type { DeviceSession, VideoPacket } from "./emulator.ts";
 import { iosKey, PASTE, type IosInput } from "./ios-keys.ts";
 import { TextError } from "../../shared/i18n.ts";
+import type { IosAxDump } from "../../shared/ui-tree.ts";
 
 /** 多久读一次列表（我定的数值，和 MuMu 一样：开关机后几秒内侧栏跟上；空转只是一次 simctl list）。 */
 const INTERVAL_MS = 5000;
@@ -503,6 +504,9 @@ export function simctlDeviceOps(udid: string): Pick<IosSimDeps, "screenshot" | "
   };
 }
 
+/** 读界面元素最多等这么久（平常 0.2 秒；App 卡住、要补探测时会到几秒）。 */
+const TREE_TIMEOUT_MS = 20_000;
+
 /**
  * 小程序随网关发源码，第一次用时拿本机 Xcode 的 clang 编译：用 iOS 模拟器本来就要装 Xcode，
  * 这样不用在发布流程里编 Objective-C、也不用另外签名。编译一次几秒，结果按源码哈希缓存。
@@ -525,17 +529,24 @@ export function createHelperSpawner(o: { source: string; cacheDir: string; log: 
     }
     return { bin, developerDir };
   };
-  return async (udid: string): Promise<HelperProcess> => {
+  const built = async () => {
     building ??= build().catch((e: Error) => {
       building = null;
       throw new TextError({ en: `Compiling the iOS Simulator screen helper failed: ${e.message}`, zh: `编译 iOS 模拟器画面程序失败：${e.message}` });
     });
-    let { bin, developerDir } = await building;
+    const b = await building;
     // 网关运行期间缓存目录可能被清理工具删掉：没了就重新编译
-    if (!existsSync(bin)) {
-      building = null;
-      ({ bin, developerDir } = await (building = build()));
-    }
+    if (existsSync(b.bin)) return b;
+    building = null;
+    return (building = build());
+  };
+  /** 读一遍这台模拟器前台 App 的界面元素（小程序的 tree 模式：单独一个进程，读完就退出）。device 是竖屏面板像素，rotation 是界面方向。 */
+  const tree = async (udid: string, device: { width: number; height: number }, rotation: Rotation): Promise<IosAxDump> => {
+    const { bin, developerDir } = await built();
+    return JSON.parse(await run(bin, [developerDir, udid, "tree", String(rotation), String(device.width), String(device.height)], TREE_TIMEOUT_MS)) as IosAxDump;
+  };
+  const start = async (udid: string): Promise<HelperProcess> => {
+    const { bin, developerDir } = await built();
     const p = spawn(bin, [developerDir, udid], { stdio: ["pipe", "pipe", "pipe"] });
     // 起不来（ENOENT 等）时没人接 error 事件会让整个网关退出：转成退出，会话按连不上处理
     p.on("error", (e) => {
@@ -552,4 +563,5 @@ export function createHelperSpawner(o: { source: string; cacheDir: string; log: 
       kill: () => void p.kill(),
     };
   };
+  return { spawn: start, tree };
 }

@@ -4058,6 +4058,36 @@ test("MCP 分屏：列出页面上每台设备，按设备 id 分别操作；格
   assert.equal(devices.B.touches.length, 1);
 });
 
+test("MCP 读界面元素、打开链接、启动和结束 App：交给网关的设备操作，带上这台设备的 id、屏幕大小和方向；网关没接时说不支持", async (t) => {
+  const calls: string[] = [];
+  const tree = { width: 2340, height: 1080, nodes: [] };
+  const session = new FakeSession();
+  session.rotation = 90;
+  const { connect, srv } = await setup(t, session, undefined, undefined, undefined, undefined, {
+    deviceOps: {
+      uiTree: async (id, device, rotation) => (calls.push(`tree ${id} ${device.width}x${device.height} ${rotation}`), tree),
+      openUrl: async (id, url) => void calls.push(`open ${id} ${url}`),
+      launchApp: async (id, app) => void calls.push(`launch ${id} ${app}`),
+      terminateApp: async (id, app) => void calls.push(`terminate ${id} ${app}`),
+    },
+  });
+  const c = await connect();
+  hello(c);
+  await until(() => c.msgs.some((m) => m.t === "ready"));
+  assert.equal(await srv.mcp.uiTree("emulator-5554"), tree);
+  await srv.mcp.openUrl("emulator-5554", "lb://a");
+  await srv.mcp.launchApp("emulator-5554", "com.a");
+  await srv.mcp.terminateApp("emulator-5554", "com.a");
+  assert.deepEqual(calls, ["tree emulator-5554 1080x2340 90", "open emulator-5554 lb://a", "launch emulator-5554 com.a", "terminate emulator-5554 com.a"]);
+  await assert.rejects(srv.mcp.openUrl("emulator-9999", "lb://a"), /已经不在 Droidpier 页面上了/);
+
+  const bare = await setup(t);
+  const c2 = await bare.connect();
+  hello(c2);
+  await until(() => c2.msgs.some((m) => m.t === "ready"));
+  await assert.rejects(bare.srv.mcp.uiTree("emulator-5554"), /网关不支持这个操作/);
+});
+
 test("AI 会话用了哪台设备，页面就收到它的名字；会话断开、十分钟没再碰这台设备后不再标", async (t) => {
   let now = 1_000_000;
   const { connect, srv } = await setup(t, new FakeSession(), undefined, undefined, undefined, undefined, { now: () => now });
