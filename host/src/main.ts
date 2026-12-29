@@ -22,7 +22,7 @@ import { registerTools, type ToolDeps } from "./webmcp.ts";
 import { createViews, type View } from "./views.ts";
 import { gatewayBanner, gatewayBelow, shouldRequestUpdate, timeoutText, tooOldText, type GatewayBanner, type GatewayInfo, type UpdateReport } from "./gateway-update.ts";
 import type { LogFilter } from "../../shared/logcat.ts";
-import { type IosSimInfo, isIosSimUdid, type MumuInfo, GATEWAY_LEVEL, INSTALL_IDS, installCmd, type AvdCatalog, type AvdInfo, type ClientMsg, type EnvItemId, type EnvReport, type HighlightBox, type InstallProgress, type DeviceCaps, type DeviceScreen, type Licence, type Rotation } from "../../shared/protocol.ts";
+import { type AiSession, type IosSimInfo, isIosSimUdid, type MumuInfo, GATEWAY_LEVEL, INSTALL_IDS, installCmd, type AvdCatalog, type AvdInfo, type ClientMsg, type EnvItemId, type EnvReport, type HighlightBox, type InstallProgress, type DeviceCaps, type DeviceScreen, type Licence, type Rotation } from "../../shared/protocol.ts";
 
 // 从这个功能级别起网关一定认 renameAvd、deleteAvd（shared/protocol.ts 的 GATEWAY_LEVEL）
 const AVD_EDIT_LEVEL = 1;
@@ -307,6 +307,8 @@ function createView(player: Player, shared: Shared, view: string | null, activat
   let mumuAppClosed = false;
   const mumu = createPhoneList<MumuInfo>((list) => player.hostEvent("emu.mumu", { list, appClosed: list !== null && mumuAppClosed }));
   const iosSims = createPhoneList<IosSimInfo>((list) => player.hostEvent("emu.iosSims", { list }));
+  // 在用设备的 AI 会话；网关断开后是 null（不知道，页面不标）
+  const aiSessions = createPhoneList<AiSession>((list) => player.hostEvent("emu.aiSessions", { list }));
   let avdWaiters: Array<(l: AvdInfo[]) => void> = [];
   const boots = new Map<string, { since: number; last: Boot }>();
   const refreshAvds = () => primary && conn.control({ t: "avds" });
@@ -448,6 +450,7 @@ function createView(player: Player, shared: Shared, view: string | null, activat
       mumu.onPhones(list);
     },
     onIosSims: (list) => iosSims.onPhones(list),
+    onAiSessions: (list) => aiSessions.onPhones(list),
     onLogcat: (lines, reset, dropped) => player.hostEvent("emu.logcat", { lines, reset, dropped }),
     onBoot: (b) => {
       const now = Date.now();
@@ -478,6 +481,7 @@ function createView(player: Player, shared: Shared, view: string | null, activat
       phones.onDisconnect();
       mumu.onDisconnect();
       iosSims.onDisconnect();
+      aiSessions.onDisconnect();
       // 网关在更新后重启：留着"正在自动更新"，等它重新连上报新的级别
       if (updateReport?.state === "restarting") return;
       gateway = undefined;
@@ -1050,7 +1054,7 @@ function createView(player: Player, shared: Shared, view: string | null, activat
       }
       if (name === "emu.status") {
         return {
-          state, serial, deviceId, kind, caps, device, upgrade, logcat: logcatOn(), nsh: nshOn(), painted, rev: shared.rev, rotation, gateway: gatewayNote, ...stats, avds, phones: phones.current(), mumu: mumu.current(), iosSims: iosSims.current(), mumuAppClosed: mumu.current() !== null && mumuAppClosed, boots: [...boots.values()].map((b) => b.last),
+          state, serial, deviceId, kind, caps, device, upgrade, logcat: logcatOn(), nsh: nshOn(), painted, rev: shared.rev, rotation, gateway: gatewayNote, ...stats, avds, phones: phones.current(), mumu: mumu.current(), iosSims: iosSims.current(), aiSessions: aiSessions.current(), mumuAppClosed: mumu.current() !== null && mumuAppClosed, boots: [...boots.values()].map((b) => b.last),
           env, installs, license, uploads: uploads.list(),
         };
       }

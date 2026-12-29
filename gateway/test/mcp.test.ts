@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createMcpServer, type McpTool } from "../src/mcp.ts";
+import { clientLabel, createMcpServer, type McpClient, type McpTool } from "../src/mcp.ts";
 
 const echo: McpTool = {
   name: "echo",
@@ -46,6 +46,19 @@ test("tools/call：成功给 content；工具抛错时 isError 带原因，不�
   assert.deepEqual(bad.result, { content: [{ type: "text", text: "设备没连上" }], isError: true });
   const none = await call(JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "nope" } }));
   assert.equal(none.error.code, -32602);
+});
+
+test("握手时记下客户端的名字，之后这条连接调工具时带着它；页面上标的是「客户端 · 目录名」", async () => {
+  const seen: McpClient[] = [];
+  const who: McpTool = { name: "who", description: "", inputSchema: { type: "object", properties: {} }, run: async (_a, w) => (seen.push(w), []) };
+  const srv = createMcpServer({ name: "droidpier", version: "1", instructions: "", tools: () => [who] });
+  const conn: McpClient = { dir: "/Users/me/work/my-app" };
+  await srv.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", clientInfo: { name: "claude-code", version: "2" } } }), conn);
+  await srv.handle(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "who" } }), conn);
+  assert.equal(seen[0], conn);
+  assert.equal(clientLabel(conn), "claude-code · my-app");
+  assert.equal(clientLabel({ client: "cursor" }), "cursor");
+  assert.equal(clientLabel({}), "AI");
 });
 
 test("通知不回话；ping 回空结果；不认识的方法 -32601；不是 JSON -32700", async () => {

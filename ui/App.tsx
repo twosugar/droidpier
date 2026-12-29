@@ -10,7 +10,7 @@ import { logCells } from "./log-columns";
 import { isStaleStatus } from "./status-rev";
 import { gbText, spaceCheck } from "../shared/disk-space";
 import { AVD_DISK_MB, avdNameErrorMsg, createItems, defaultAvdName, displayNameErrorMsg, ramMbFor } from "../shared/avd-spec";
-import { ADB_UNRESPONSIVE_MSG, OFFICIAL_ORIGIN, type Corners, type DeviceCaps, type DeviceScreen, type IosCatalog, type IosSimInfo, type MumuInfo, type NshApp, type PhoneInfo, type Rotation } from "../shared/protocol";
+import { ADB_UNRESPONSIVE_MSG, OFFICIAL_ORIGIN, type AiSession, type Corners, type DeviceCaps, type DeviceScreen, type IosCatalog, type IosSimInfo, type MumuInfo, type NshApp, type PhoneInfo, type Rotation } from "../shared/protocol";
 import { parseTheme, type Theme } from "../shared/theme";
 import { LANGS, parseLang, setLangSource, t, type Lang, type Msg } from "../shared/i18n";
 import { deviceFrame, screenCorners } from "../shared/screen";
@@ -283,6 +283,8 @@ const BEZEL = 11;
 /** 分屏里一格的机身边框和标题行（CONTROL.sm + SPACE.part）。 */
 const TILE_BEZEL = 7;
 const TILE_HEAD = 32;
+// 分屏里有 AI 会话在用设备时，每格标题上方多出的一行（AiMark）
+const TILE_AI = 20;
 /** 设备没报屏幕圆角时（Android、旧网关）用的半径。 */
 const SCREEN_RADIUS = 34;
 const TILE_SCREEN_RADIUS = 20;
@@ -370,6 +372,7 @@ const ICON_PATHS = {
   pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
   toEnd: '<path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>',
+  bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
 };
 type IconName = keyof typeof ICON_PATHS;
 const iconSrc = (name: IconName) =>
@@ -379,6 +382,21 @@ const iconSrc = (name: IconName) =>
 function Icon(props: { name: IconName; size: number; tint: string }) {
   return <Image src={iconSrc(props.name)} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
     style={{ pointerEvents: "none", width: props.size, height: props.size, tintColor: props.tint }} />;
+}
+
+/**
+ * 哪个 AI 会话在用这台设备（经 droidpier mcp 连进来的 AI 客户端）：机器人图标加会话名「客户端 · 工作目录名」。
+ * 只是状态，不能点。label 为空时不显示但留着位置（分屏里几格的画面才对得齐），出现时淡入。
+ */
+function AiMark(props: { label: string }) {
+  return (
+    <View role="status" accessibilityLabel={props.label ? t({ en: `In use by AI session ${props.label}`, zh: `AI 会话 ${props.label} 在用这台设备` }) : undefined}
+      accessibilityElementsHidden={!props.label}
+      style={{ flexShrink: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: SPACE.part, opacity: props.label ? 1 : 0, ...ease("fast") }}>
+      <Icon name="bot" size={ICON.sm} tint={token("primary-text")} />
+      <Text style={{ flexShrink: 1, minWidth: 0, color: token("primary-text"), ...TYPE.caption, numberOfLines: 1 }}>{noBreak(props.label)}</Text>
+    </View>
+  );
 }
 
 /** 不能点的控件为什么不能点：悬停提示给这句，读屏的名字后面也带上（nsh 的 Button 不收 accessibilityHint）。 */
@@ -1707,6 +1725,10 @@ function App() {
   const mumuLaunching = signal(false);
   // iOS 模拟器列表（网关用 simctl 读的）；没装 Xcode 或旧网关时一直是 null。另外三个同 MuMu 那组
   const iosSims = signal<IosSimInfo[] | null>(null);
+  // 在用设备的 AI 会话（网关发来的）；null 是没连着网关或网关太旧
+  const aiSessions = signal<AiSession[] | null>(null);
+  /** 在用这台设备的 AI 会话的名字，几个时连在一起；没有时是空的。 */
+  const aiOn = (deviceId: string) => (deviceId ? listLabel(...(aiSessions() ?? []).filter((s) => s.device === deviceId).map((s) => s.label)) : "");
   const iosSimCloseAsk = signal<IosSimInfo | null>(null);
   const iosSimStarting = signal<string | null>(null);
   // 刚在对话框里建好、正在开机的那台：开好后自动切过去
@@ -2018,6 +2040,7 @@ function App() {
     if (!p.appClosed) mumuLaunching.set(false);
   });
   host.on("emu.iosSims", (p: { list: IosSimInfo[] | null }) => iosSims.set(p.list));
+  host.on("emu.aiSessions", (p: { list: AiSession[] | null }) => aiSessions.set(p.list));
   host.on("emu.boot", (b: Boot) => {
     boots.set({ ...boots(), [b.name]: b });
     pendingEvent({ kind: "boot", name: b.name });
@@ -2046,7 +2069,7 @@ function App() {
       () => copyFailed.set(true),
     );
   };
-  host.call("emu.status", {}).then((s: { state: State; serial: number; rotation: number; fps: number; latencyMs: number; avds: Avd[] | null; phones?: PhoneInfo[] | null; mumu?: MumuInfo[] | null; mumuAppClosed?: boolean; iosSims?: IosSimInfo[] | null; boots: Boot[]; upgrade: string | null; rev: number; uploads?: Upload[]; gateway?: GatewayBanner | null } & DeviceStatus & Omit<Setup, "rev">) => {
+  host.call("emu.status", {}).then((s: { state: State; serial: number; rotation: number; fps: number; latencyMs: number; avds: Avd[] | null; phones?: PhoneInfo[] | null; mumu?: MumuInfo[] | null; mumuAppClosed?: boolean; iosSims?: IosSimInfo[] | null; aiSessions?: AiSession[] | null; boots: Boot[]; upgrade: string | null; rev: number; uploads?: Upload[]; gateway?: GatewayBanner | null } & DeviceStatus & Omit<Setup, "rev">) => {
     applySetup({ env: s.env, installs: s.installs, license: s.license, rev: s.rev });
     if (!isStaleStatus(s.rev, gatewayRev)) {
       gatewayRev = s.rev;
@@ -2069,6 +2092,7 @@ function App() {
     if (s.mumu) mumu.set(s.mumu);
     mumuAppClosed.set(s.mumuAppClosed === true);
     if (s.iosSims) iosSims.set(s.iosSims);
+    if (s.aiSessions) aiSessions.set(s.aiSessions);
     boots.set(Object.fromEntries(s.boots.map((b) => [b.name, b])));
   });
 
@@ -2334,11 +2358,14 @@ function App() {
     if (on) splitClosed.set([]);
     saveSplit();
   };
-  const grid = () => gridLayout(deviceArea(), tiles().map((v) => ({ device: tileDevice(v), rotation: v.rotation })), TILE_GAP, TILE_HEAD);
+  // 有一格标着 AI 会话时每格都留出那一行：几台设备的画面顶边才在一条线上
+  const tileAi = () => tiles().some((v) => aiOn(v.deviceId));
+  const tileHead = () => TILE_HEAD + (tileAi() ? TILE_AI : 0);
+  const grid = () => gridLayout(deviceArea(), tiles().map((v) => ({ device: tileDevice(v), rotation: v.rotation })), TILE_GAP, tileHead());
   const tileDevice = (v: ViewInfo) => (v.device.width ? v.device : { width: 1080, height: 2340 });
   const tileFrame = (v: ViewInfo) => {
     const { cell } = grid();
-    return deviceFrame({ width: cell.width, height: cell.height - TILE_HEAD }, tileDevice(v), v.rotation, TILE_BEZEL);
+    return deviceFrame({ width: cell.width, height: cell.height - tileHead() }, tileDevice(v), v.rotation, TILE_BEZEL);
   };
   const tileCorners = (v: ViewInfo) => cornersOr(screenCorners(v.device, v.rotation, tileFrame(v).width - 2 * TILE_BEZEL), TILE_SCREEN_RADIUS);
   // 每格按最宽的机身收窄，几台挨着放在中间；标题行至少要放得下几个字和关闭按钮
@@ -2404,6 +2431,7 @@ function App() {
   // 标题下的状态行分两段：规格放不下时先截它，连接状态（帧率、延迟）留着；两段之间的「·」单独放（见状态行）
   const subtitleSpec = () => { const a = shown(); return a ? avdSpec(a) : ""; };
   const subtitleState = () => { const a = shown(); return !a || shownIsLive() ? statusText() : avdStatus(a); };
+  const headerAi = () => { const a = shown(); return !split() && (!a || shownIsLive()) ? aiOn(deviceId()) : ""; };
   const emptyText = () => {
     const a = shown();
     // 没连着网关：列表是旧的或还没有，不说「没有设备」「运行中」这种可能不对的话；连不上的原因在上面的提示里
@@ -2857,6 +2885,11 @@ function App() {
     const waiting = () => (v().state !== "connected" ? t(LABEL[v().state as State]) : v().painted ? null : t({ en: "Waiting for the screen…", zh: "正在等待画面…" }));
     return (
       <View role="group" accessibilityLabel={tileLabel(v())} style={{ width: tileWidth(), height: grid().cell.height, alignItems: "center" }}>
+        <If when={tileAi()}>
+          <View style={{ width: Math.max(tileFrame(v()).width, TILE_MIN_W), height: TILE_AI, flexDirection: "row", alignItems: "flex-end" }}>
+            <AiMark label={aiOn(v().deviceId)} />
+          </View>
+        </If>
         <View style={{ width: Math.max(tileFrame(v()).width, TILE_MIN_W), height: TILE_HEAD, flexDirection: "row", alignItems: "center", gap: SPACE.part }}>
           <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: v().state === "connected" ? token("success") : token("warning") }} />
           <Text style={{ flex: 1, minWidth: 0, color: on() ? token("foreground") : token("muted-foreground"), ...TYPE.caption, fontWeight: on() ? WEIGHT.strong : WEIGHT.medium, numberOfLines: 1 }}>{noBreak(tileLabel(v()))}</Text>
@@ -2986,6 +3019,13 @@ function App() {
                   </>}
                 </If>
                 <Text style={{ color: token("muted-foreground"), ...TYPE.caption, numberOfLines: 1 }}>{subtitleState()}</Text>
+                {/* 分屏时标在每格上方（Tile），这里只在单屏时标 */}
+                <If when={headerAi()}>
+                  {(label) => <>
+                    <Text style={{ marginHorizontal: SPACE.part, color: token("muted-foreground"), ...TYPE.caption }}>·</Text>
+                    <AiMark label={label()} />
+                  </>}
+                </If>
               </View>
             </View>
           </View>

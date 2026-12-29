@@ -16,7 +16,9 @@ import { DEV_SERVER_DOWN, navigateAndCheck, PAGE_CLOSED, PAGE_TIMEOUT, type CdpC
 import { normalizeTarget } from "../../shared/target-url.ts";
 import type { EmulatorSession } from "./emulator.ts";
 import type { IosInspector } from "./ios-inspector.ts";
+import { clientLabel, type McpClient } from "./mcp.ts";
 import type { McpDeps } from "./mcp-tools.ts";
+import { resizePng } from "./png-resize.ts";
 import { createSharedChannel, type ConsumerKind } from "./shared-channel.ts";
 import { webkitCdp } from "./webkit-cdp.ts";
 import type { LogcatSub } from "./logcat.ts";
@@ -189,6 +191,8 @@ export function webInspectorUrl(port: number, page: { socket: string; id: string
 const PHONE_ADB_UNRESPONSIVE: Msg = { en: "adb on the phone is not responding: unplug and replug the phone, or try again later", zh: "手机的 adb 没有响应：重新插拔手机，或稍后再试" };
 const NO_ADB: Msg = { en: "The iOS Simulator does not support this yet", zh: "iOS 模拟器暂不支持这个功能" };
 const NO_DEVICE: Msg = { en: "No device connected", zh: "没有连接设备" };
+/** AI 会话多久没碰一台设备，页面上就不再标它在用。 */
+const AI_IDLE_MS = 10 * 60_000;
 const LIST_FAILED: Msg = { en: "Reading the WebView list failed", zh: "读取 WebView 列表失败" };
 const NO_NSH: Msg = { en: "The gateway cannot open nsh pages", zh: "网关不支持打开 nsh 页面" };
 const NO_NSH_CONTAINER: Msg = {
@@ -305,6 +309,8 @@ export async function startServer(opts: {
   notifyUpdate(r: { state: UpdateState; message?: string }): void;
   /** MCP 工具用的设备和页面（gateway/src/mcp-tools.ts）。 */
   mcp: McpDeps;
+  /** 这条 MCP 连接断了：页面上不再标它。 */
+  mcpLeft(who: McpClient): void;
 }> {
   const log = opts.log ?? ((s: string) => console.log(s));
   const root = resolve(opts.staticDir);
@@ -383,6 +389,26 @@ export async function startServer(opts: {
   };
   // 页面最近一次接上的、分屏里选中的设备：MCP 操作的「当前设备」就是它
   let lastShown: EmulatorSession | null = null;
+  // 在用设备的 AI 会话（MCP 连接）：设备 id → 会话 → 它最近一次用这台设备的时间。页面在设备上方标出来
+  const aiUsers = new Map<string, Map<McpClient, number>>();
+  const aiList = () => [...aiUsers].flatMap(([device, users]) => [...users.keys()].map((who) => ({ device, label: clientLabel(who) })));
+  let aiSent = "[]";
+  const syncAi = () => {
+    const list = aiList();
+    const text = JSON.stringify(list);
+    if (text === aiSent) return;
+    aiSent = text;
+    broadcast({ t: "aiSessions", list });
+  };
+  /** 会话开着不用（AI 客户端常常一开好几天）不算在用：过了 AI_IDLE_MS 没再碰这台设备就不标了。 */
+  const dropIdleAi = () => {
+    const before = now() - AI_IDLE_MS;
+    for (const [dev, users] of aiUsers) {
+      for (const [who, at] of users) if (at < before) users.delete(who);
+      if (!users.size) aiUsers.delete(dev);
+    }
+    syncAi();
+  };
   // 开着的 iOS 调试界面连接，按模拟器记：换设备、会话关掉时断开
   const iosProxies = new Set<{ ws: WebSocket; udid: string }>();
   const dropIosProxies = (keep: (udid: string) => boolean) => {
@@ -935,6 +961,7 @@ export async function startServer(opts: {
   // 每个周期：广播进行中的开机进度；没有在开机时，给没会话的连接重新发现模拟器（接管外部启动的）
   let polling = false;
   const ticker = setInterval(async () => {
+    dropIdleAi();
     for (const j of jobs) sendBoot(j);
     for (const c of live()) if (c.view) void openView(c);
     if (polling || booting()) return;
@@ -1635,6 +1662,8 @@ export async function startServer(opts: {
         if (mumuList) send(ws, mumuMsg(mumuList));
         const iosList = opts.iosSims?.list();
         if (iosList) send(ws, { t: "iosSims", list: iosList });
+        // 没有时不发：页面断开时已经清掉了自己手上的
+        if (aiUsers.size) send(ws, { t: "aiSessions", list: aiList() });
         if (pinned) {
           // 掉线期间新开的页面不能被 getSession() 接到模拟器上
           const s = liveSession(pinned) ?? pinnedSession;
@@ -2115,19 +2144,65 @@ export async function startServer(opts: {
     if (shown) return shown;
     return (pinned ? chosenSession() : opts.getSession()).catch((e: Error) => (log(`MCP 连不上设备：${e.message}`), null));
   };
-  const mcpNeed = async () => {
-    const s = await mcpSession();
-    if (!s) throw new Error("没有连接设备：先在 Droidpier 页面上打开一台设备");
+  /** 页面上显示着的设备（分屏时每格一台），加上 MCP 选中的那台（没有页面开着时只有它）。 */
+  const mcpShown = async () => {
+    const selected = await mcpSession();
+    const shown = new Set<EmulatorSession>();
+    for (const c of live()) if (c.session) shown.add(c.session);
+    if (selected) shown.add(selected);
+    return { selected, shown: [...shown] };
+  };
+  /** dev 是设备 id，不给时是选中的那台。 */
+  const mcpNeed = async (dev?: string) => {
+    const { selected, shown } = await mcpShown();
+    const s = dev === undefined ? selected : shown.find((x) => x.id === dev);
+    if (!s) throw new Error(dev === undefined ? "没有连接设备：先在 Droidpier 页面上打开一台设备" : `这台设备已经不在 Droidpier 页面上了：${dev}`);
     if (isRebooting(s)) throw new Error(REBOOTING.zh);
     return s;
   };
+  const mcpInput = async (dev: string) => {
+    const s = await mcpNeed(dev);
+    if (!s.caps.input) throw new Error("这台设备不收按键和文字输入");
+    return s;
+  };
+  const mcpClipboard = async (dev: string) => {
+    const s = await mcpNeed(dev);
+    if (!s.caps.clipboard) throw new Error("这台设备读写不了剪贴板");
+    return s;
+  };
   const mcp: McpDeps = {
-    current: async () => {
-      const s = await mcpSession();
-      return s && { id: s.id, name: s.avdName ?? s.id, platform: viaAdb(s) ? "android" : "ios", kind: s.kind, width: s.device.width, height: s.device.height };
+    devices: async () => {
+      const { selected, shown } = await mcpShown();
+      return shown.map((s) => ({
+        id: s.id, name: s.avdName ?? s.id, platform: viaAdb(s) ? "android" : "ios", kind: s.kind,
+        width: s.device.width, height: s.device.height, rotation: s.rotation, selected: s === selected,
+      }));
     },
-    pages: async () => {
-      const s = await mcpNeed();
+    touch: async (dev, x, y, down) => (await mcpNeed(dev)).touch(x, y, down),
+    key: async (dev, key) => (await mcpInput(dev)).key(key, "keypress"),
+    text: async (dev, text) => (await mcpInput(dev)).text(text),
+    rotate: async (dev, dir) => {
+      const s = await mcpNeed(dev);
+      if (!s.caps.rotate) throw new Error("这台设备不支持旋转");
+      await s.rotate(dir);
+    },
+    getClipboard: async (dev) => (await mcpClipboard(dev)).getClipboard(),
+    setClipboard: async (dev, text) => (await mcpClipboard(dev)).setClipboard(text),
+    logs: async (dev, f, limit) => {
+      const s = await mcpNeed(dev);
+      if (!opts.logcatRead) throw new Error("网关不支持读日志");
+      if (!hasLogs(s)) throw new Error(NO_ADB.zh);
+      return opts.logcatRead(s.id, f, limit);
+    },
+    resize: resizePng,
+    used: (dev, who) => {
+      let users = aiUsers.get(dev);
+      if (!users) aiUsers.set(dev, (users = new Map()));
+      users.set(who, now());
+      syncAi();
+    },
+    pages: async (dev) => {
+      const s = await mcpNeed(dev);
       if (!viaAdb(s)) {
         const ios = iosFor(s);
         if (!ios) throw new Error("这台 iOS 模拟器读不了 H5 页面");
@@ -2136,8 +2211,8 @@ export async function startServer(opts: {
       if (!opts.debug) throw new Error("网关没有 H5 调试");
       return listPages(debugFor(s.id));
     },
-    connect: async (page) => {
-      const s = await mcpNeed();
+    connect: async (page, dev) => {
+      const s = await mcpNeed(dev);
       if (!viaAdb(s)) {
         const ios = iosFor(s);
         if (!ios) throw new Error("这台 iOS 模拟器读不了 H5 页面");
@@ -2149,12 +2224,16 @@ export async function startServer(opts: {
       if (port === undefined) throw new Error(`页面已经不在了：${page.socket}/${page.id}`);
       return { cdp: await opts.debug.connectCdp(`ws://127.0.0.1:${port}/devtools/page/${encodeURIComponent(page.id)}`), webkit: false };
     },
-    screenshot: async () => (await mcpNeed()).screenshot(),
+    screenshot: async (dev) => (await mcpNeed(dev)).screenshot(),
   };
 
   return {
     port: gatewayPort,
     mcp,
+    mcpLeft: (who) => {
+      for (const [dev, users] of aiUsers) if (users.delete(who) && !users.size) aiUsers.delete(dev);
+      syncAi();
+    },
     busy: () =>
       installing ? BUSY.installing.zh
       : booting() ? BUSY.booting.zh

@@ -138,8 +138,8 @@ export function createViews(o: {
       }
       if (name === "emu.status") {
         // 设备的部分是选中那台的，设备列表、安装这些是全局的
-        const { avds, phones, mumu, iosSims, mumuAppClosed, boots, env, installs, license, gateway } = primary.v!.call(name, args) as Record<string, unknown>;
-        return { ...(active.v!.call(name, args) as object), avds, phones, mumu, iosSims, mumuAppClosed, boots, env, installs, license, gateway };
+        const { avds, phones, mumu, iosSims, aiSessions, mumuAppClosed, boots, env, installs, license, gateway } = primary.v!.call(name, args) as Record<string, unknown>;
+        return { ...(active.v!.call(name, args) as object), avds, phones, mumu, iosSims, aiSessions, mumuAppClosed, boots, env, installs, license, gateway };
       }
       return (DEVICE_CALLS.has(name) ? active : primary).v!.call(name, args);
     },

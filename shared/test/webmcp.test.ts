@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createTools, formatLogLines, shotToDevice, swipeSteps, type ToolDeps } from "../../host/src/webmcp.ts";
+import { createTools, type ToolDeps } from "../../host/src/webmcp.ts";
+import { fitShot, formatLogLines, shotToDevice, swipeSteps } from "../tool-input.ts";
 import type { ClientMsg, DeviceCaps, PhoneInfo, Rotation } from "../protocol.ts";
 import type { LogFilter, LogLine } from "../logcat.ts";
 
@@ -283,6 +284,16 @@ test("读日志：包名不像包名时当场报错，不发请求（网关会�
   assert.equal(r.ok, false);
   assert.match(String(r.error), /Invalid package name/);
   assert.equal(h.reads.length, 0);
+});
+
+test("fitShot：截图缩到长边 1568、约 115 万像素以内，保持比例；本来就不超的不动", () => {
+  assert.deepEqual(fitShot(1206, 2622), { width: 721, height: 1568 });
+  assert.deepEqual(fitShot(2622, 1206), { width: 1568, height: 721 });
+  // 接近方形的折叠屏：长边没超多少，但像素太多
+  const fold = fitShot(2000, 2200);
+  assert.ok(fold.width * fold.height <= 1_150_000 && fold.height < 1568, JSON.stringify(fold));
+  assert.ok(Math.abs(fold.width / fold.height - 2000 / 2200) < 0.002);
+  assert.deepEqual(fitShot(720, 1280), { width: 720, height: 1280 });
 });
 
 test("读日志：没有符合条件的行时附一句为什么，免得当成没有错误", async () => {

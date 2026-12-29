@@ -6,6 +6,7 @@ import { mkdtemp, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listenMcp, pipeMcp } from "../src/mcp-socket.ts";
+import type { McpClient } from "../src/mcp.ts";
 
 // macOS 的 Unix socket 路径不能超过 104 字节：放在短的临时目录里
 const tmp = () => mkdtemp(join(tmpdir(), "mcp-"));
@@ -44,6 +45,32 @@ test("listenMcp：每行一条，按行回话，通知不回；目录只给自�
     await srv!.close();
   }
   await assert.rejects(stat(path));
+});
+
+test("droidpier mcp 连上时先报工作目录：网关记在这条连接上，不当成 MCP 消息；连接断了告诉网关", async () => {
+  const path = join(await tmp(), "m.sock");
+  const seen: McpClient[] = [];
+  const left: McpClient[] = [];
+  const srv = await listenMcp({ path, handle: async (l, who) => (seen.push(who), `re:${l}`), closed: (who) => left.push(who), log: () => {} });
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const out: string[] = [];
+  stdout.on("data", (d) => out.push(...d.toString().split("\n").filter(Boolean)));
+  const ended = pipeMcp({ path, stdin, stdout, dir: "/Users/me/work/my-app" });
+  try {
+    stdin.write("a\nb\n");
+    for (let i = 0; i < 200 && out.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(out, ["re:a", "re:b"]);
+    assert.equal(seen[0], seen[1], "同一条连接是同一个对象");
+    assert.deepEqual(seen[0], { dir: "/Users/me/work/my-app" });
+    stdin.end();
+    await ended;
+    for (let i = 0; i < 200 && !left.length; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(left[0], seen[0]);
+  } finally {
+    stdin.end();
+    await srv!.close();
+  }
 });
 
 test("listenMcp：同一条连接上的请求并发处理，慢的不挡快的", async () => {
@@ -115,8 +142,10 @@ test("pipeMcp：stdin 接到 socket，回话写到 stdout；连不上时说网�
 
 test("pipeMcp：网关重启（自动更新）时不退出：没回话的请求回一个错误，断开时来的请求等重新连上再发", async () => {
   const path = join(await tmp(), "m.sock");
-  const jsonEcho = async (l: string) => {
+  const whos: McpClient[] = [];
+  const jsonEcho = async (l: string, who: McpClient) => {
     const m = JSON.parse(l);
+    whos.push(who);
     if (m.method === "hang") return new Promise<string>(() => {});
     return JSON.stringify({ jsonrpc: "2.0", id: m.id, result: m.method });
   };
@@ -136,7 +165,7 @@ test("pipeMcp：网关重启（自动更新）时不退出：没回话的请求�
     assert.ok(f());
   };
   const ended = pipeMcp({ path, stdin, stdout, retryMs: 20 });
-  stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "first" }) + "\n");
+  stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "claude-code" } } }) + "\n");
   await until(() => out.length === 1);
   stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "hang" }) + "\n");
   await new Promise((r) => setTimeout(r, 30));
@@ -148,6 +177,8 @@ test("pipeMcp：网关重启（自动更新）时不退出：没回话的请求�
   const b = await listenMcp({ path, handle: jsonEcho, log: () => {} });
   await until(() => out.some((m) => m.id === 3));
   assert.equal(out.find((m) => m.id === 3).result, "later");
+  // 握手不会再来一遍：重新连上时由 droidpier mcp 把客户端的名字报给新网关
+  assert.equal(whos.at(-1)!.client, "claude-code");
   stdin.end();
   await ended;
   await b!.close();

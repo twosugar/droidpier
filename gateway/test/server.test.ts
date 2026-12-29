@@ -6,6 +6,7 @@ import { join } from "node:path";
 import net from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
 import { startServer, type AvdOps, type DebugDeps, type SetupOps } from "../src/server.ts";
+import type { McpDeps } from "../src/mcp-tools.ts";
 import type { CdpClient } from "../src/cdp.ts";
 import type { AvdCatalog, EnvMissing, WebViewPage } from "../../shared/protocol.ts";
 import { cachedSession } from "../src/session-cache.ts";
@@ -3543,6 +3544,9 @@ test("indicatePage：整页高亮画着时转屏，旧位置的框马上清掉",
 
 // ─────────────── MCP ───────────────
 
+/** MCP 选中的设备（不带 device 参数时操作的那台）。 */
+const mcpCurrent = async (srv: { mcp: McpDeps }) => (await srv.mcp.devices()).find((d) => d.selected) ?? null;
+
 test("页面收得慢时切换设备：上一台还排着没发的帧不会跟在新设备的 ready 后面", async (t) => {
   const emu = new FakeSession();
   const phone = new FakePhone();
@@ -3592,7 +3596,7 @@ test("页面收得慢时转屏：转之前还排着没发的帧不会跟在新�
 
 test("mcp（Android）：当前设备是页面上显示的那台；列页面、连页面走同一套 WebView 调试", async (t) => {
   const { srv, f } = await debugSetup(t);
-  assert.deepEqual(await srv.mcp.current(), { id: "emulator-5554", name: "Pixel_5_API_34", platform: "android", kind: "emulator", width: 1080, height: 2340 });
+  assert.deepEqual(await mcpCurrent(srv), { id: "emulator-5554", name: "Pixel_5_API_34", platform: "android", kind: "emulator", width: 1080, height: 2340, rotation: 0, selected: true });
   assert.deepEqual(await srv.mcp.pages(), [PAGE]);
   const { webkit } = await srv.mcp.connect(PAGE);
   assert.equal(webkit, false);
@@ -3609,17 +3613,17 @@ test("mcp：选中的真机掉线后当作没有设备，不改去操作模拟�
   await until(() => c.msgs.some((m) => m.t === "ready"));
   c.ws.send(JSON.stringify({ t: "use", name: phone.id }));
   await until(() => c.msgs.some((m) => m.t === "ready" && m.kind === "phone"));
-  assert.equal((await srv.mcp.current())?.id, phone.id);
+  assert.equal((await mcpCurrent(srv))?.id, phone.id);
   phone.fireClosed();
   p.set([{ ...PHONE_OK, state: "offline" }]);
   await until(() => c.msgs.some((m) => m.t === "status" && m.state === "phone-closed"));
   asked = 0;
-  assert.equal(await srv.mcp.current(), null);
+  assert.equal(await mcpCurrent(srv), null);
   await assert.rejects(srv.mcp.screenshot(), /没有连接设备/);
   assert.equal(asked, 0, "不应该去连模拟器");
   p.set([PHONE_OK]);
   await until(() => c.msgs.filter((m) => m.t === "ready" && m.kind === "phone").length === 2);
-  assert.equal((await srv.mcp.current())?.id, phone.id);
+  assert.equal((await mcpCurrent(srv))?.id, phone.id);
 });
 
 test("mcp：选中真机后页面都关了，仍然是那台真机；掉线再插回由 MCP 连回来，同时来的几次调用只连一次", async (t) => {
@@ -3638,13 +3642,13 @@ test("mcp：选中真机后页面都关了，仍然是那台真机；掉线再�
   await sleep(30);
   asked = 0;
   const uses = () => fa.calls.filter((x) => x === `use ${phone.id}`).length;
-  assert.equal((await srv.mcp.current())?.id, phone.id);
+  assert.equal((await mcpCurrent(srv))?.id, phone.id);
   assert.equal(uses(), 1, "会话还在，不用重连");
   phone.fireClosed();
   p.set([{ ...PHONE_OK, state: "offline" }]);
-  assert.equal(await srv.mcp.current(), null);
+  assert.equal(await mcpCurrent(srv), null);
   p.set([PHONE_OK]);
-  const got = await Promise.all([srv.mcp.current(), srv.mcp.current()]);
+  const got = await Promise.all([mcpCurrent(srv), mcpCurrent(srv)]);
   assert.deepEqual(got.map((x) => x?.id), [phone.id, phone.id]);
   assert.equal(uses(), 2);
   assert.equal(asked, 0, "不应该去连模拟器");
@@ -3667,9 +3671,9 @@ test("mcp：插回后页面重连失败过一次，MCP 连上时在等的页面�
   fa.ops.use = async () => { throw new Error("scrcpy 起不来"); };
   p.set([PHONE_OK]);
   await until(() => c.msgs.some((m) => m.t === "error" && m.message.includes("重新连接")));
-  assert.equal(await srv.mcp.current(), null);
+  assert.equal(await mcpCurrent(srv), null);
   fa.ops.use = use;
-  assert.equal((await srv.mcp.current())?.id, phone.id);
+  assert.equal((await mcpCurrent(srv))?.id, phone.id);
   await until(() => c.msgs.filter((m) => m.t === "ready" && m.kind === "phone").length === 2);
 });
 
@@ -3685,7 +3689,7 @@ test("mcp：页面都关了、MCP 还连着选中的真机时，新开的页面�
   a.ws.close();
   await a.closed;
   await sleep(30);
-  assert.equal((await srv.mcp.current())?.id, phone.id);
+  assert.equal((await mcpCurrent(srv))?.id, phone.id);
   const calls = fa.calls.length;
   const b = await connect();
   hello(b);
@@ -3710,7 +3714,7 @@ test("mcp（iOS）：页面里的调试界面开着时，MCP 和它共用同一�
     close: () => {},
   } as unknown as import("../src/ios-inspector.ts").IosInspector;
   const s = await iosSetup(t, { ios: { inspector: () => ({ inspector, version: "27.0", ios: "27.0" }), webInspectorDir: dir, hostShim: join(dir, "Main.html") } });
-  assert.equal((await s.srv.mcp.current())?.platform, "ios");
+  assert.equal((await mcpCurrent(s.srv))?.platform, "ios");
   s.c.ws.send(JSON.stringify({ t: "inspect", rid: 2, socket: "PID:1", id: "1" }));
   await until(() => s.c.msgs.some((m) => m.t === "inspect"));
   const wsPath = new URL((s.c.msgs.find((m) => m.t === "inspect") as { url: string }).url).searchParams.get("ws")!;
@@ -4015,7 +4019,7 @@ test("MCP 的当前设备：接上 view 不算，select 了才换过去；选中
   const { devices, main, view, srv } = await splitSetup(t);
   const c = await view("B");
   await until(() => readyIds(c).length === 1);
-  const current = async () => (await srv.mcp.current())?.id;
+  const current = async () => (await mcpCurrent(srv))?.id;
   assert.equal(await current(), "emulator-5554");
   c.ws.send(JSON.stringify({ t: "select" }));
   await sleep(30);
@@ -4030,6 +4034,58 @@ test("MCP 的当前设备：接上 view 不算，select 了才换过去；选中
   b.fireClosed();
   await sleep(30);
   assert.equal(await current(), "emulator-5554");
+});
+
+test("MCP 分屏：列出页面上每台设备，按设备 id 分别操作；格子关掉后那台设备不能再操作", async (t) => {
+  const { devices, main, view, srv } = await splitSetup(t);
+  const c = await view("B");
+  await until(() => readyIds(c).length === 1);
+  assert.deepEqual((await srv.mcp.devices()).map((d) => [d.id, d.name, d.selected]), [["emulator-5554", "A", true], ["emulator-5556", "B", false]]);
+  await srv.mcp.touch("emulator-5556", 3, 4, true);
+  await srv.mcp.key("emulator-5556", "GoBack");
+  await srv.mcp.text("emulator-5554", "hi");
+  await srv.mcp.setClipboard("emulator-5556", "copied");
+  assert.deepEqual(devices.B.touches, [{ x: 3, y: 4, down: true }]);
+  assert.deepEqual([devices.A.calls, devices.B.calls], [["text"], ["touch", "key", "setClipboard"]]);
+  assert.equal(await srv.mcp.getClipboard("emulator-5556"), "copied");
+  await srv.mcp.rotate("emulator-5556", "right");
+  assert.equal((await srv.mcp.devices())[1].rotation, 90);
+  devices.A.caps = { ...devices.A.caps, rotate: false };
+  await assert.rejects(srv.mcp.rotate("emulator-5554", "right"), /不支持旋转/);
+  c.ws.close();
+  await sleep(50);
+  await assert.rejects(srv.mcp.touch("emulator-5556", 1, 1, true), /已经不在 Droidpier 页面上了：emulator-5556/);
+  assert.equal(devices.B.touches.length, 1);
+});
+
+test("AI 会话用了哪台设备，页面就收到它的名字；会话断开、十分钟没再碰这台设备后不再标", async (t) => {
+  let now = 1_000_000;
+  const { connect, srv } = await setup(t, new FakeSession(), undefined, undefined, undefined, undefined, { now: () => now });
+  const c = await connect();
+  hello(c);
+  await until(() => c.msgs.some((m) => m.t === "ready"));
+  const lists = () => c.msgs.filter((m) => m.t === "aiSessions").map((m) => m.list);
+  const claude = { client: "claude-code", dir: "/Users/me/work/my-app" };
+  const cursor = { client: "cursor" };
+  srv.mcp.used("emulator-5554", claude);
+  srv.mcp.used("emulator-5554", claude);
+  srv.mcp.used("emulator-5554", cursor);
+  await until(() => lists().length === 2);
+  assert.deepEqual(lists().at(-1), [{ device: "emulator-5554", label: "claude-code · my-app" }, { device: "emulator-5554", label: "cursor" }]);
+  // 新开的页面一连上就知道
+  const late = await connect();
+  hello(late);
+  await until(() => late.msgs.some((m) => m.t === "aiSessions"));
+  assert.equal(late.msgs.find((m) => m.t === "aiSessions").list.length, 2);
+  srv.mcpLeft(cursor);
+  await until(() => lists().length === 3);
+  assert.deepEqual(lists().at(-1), [{ device: "emulator-5554", label: "claude-code · my-app" }]);
+  now += 9 * 60_000;
+  await sleep(60);
+  assert.equal(lists().length, 3, "还没到十分钟");
+  now += 2 * 60_000;
+  await until(() => lists().length === 4);
+  assert.deepEqual(lists().at(-1), []);
 });
 
 test("onPages：第一个页面连上时报 true，最后一个走了才报 false", async (t) => {

@@ -138,6 +138,19 @@ they can do from the device's caps alone, and ask the user on the page before an
 stop, reboot). `droidpier_read_logcat` takes a fresh logcat dump each call and does not depend on the Log panel.
 _Avoid_: MCP server, agent tools
 
+**MCP tools**:
+The tools the gateway gives an AI client connected through `droidpier mcp` (`gateway/src/mcp-tools.ts`): screenshot,
+tap, swipe, type, keys, rotate, clipboard, logs, and H5 debugging. They work on the devices the page shows; a tool's
+`device` picks one of them and defaults to the selected device. Tap and swipe coordinates are pixels of that device's
+latest screenshot, which is scaled down so that the AI client does not scale it again.
+_Avoid_: WebMCP tools (those are the page's), agent tools
+
+**AI session**:
+One AI client connected through `droidpier mcp`, named by the client and the folder it runs in (`claude-code · my-app`).
+While it uses a device, the page shows its name above that device; the mark goes when the session disconnects or has
+not touched the device for ten minutes.
+_Avoid_: agent, bot, controller
+
 **Log panel** (日志):
 The device's logcat beside the device frame, filtered by app, minimum level and text. The gateway runs one
 `adb logcat` per device only while some page has the panel open, keeps the recent lines, and filters for each page

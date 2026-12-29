@@ -1,35 +1,8 @@
 // 把设备操作注册成 WebMCP 工具，浏览器里的 AI 助手可以直接调用。规范：https://webmachinelearning.github.io/webmcp/
-import { toDevice } from "../../shared/input-map.ts";
-import type { LogFilter, LogLevel, LogLine } from "../../shared/logcat.ts";
-import { LOGCAT_READ_MAX, parseLogFilter, type AvdInfo, type ClientMsg, type DeviceCaps, type PhoneInfo, type Rotation } from "../../shared/protocol.ts";
+import type { LogFilter, LogLine } from "../../shared/logcat.ts";
+import { LOG_LEVELS, LOGCAT_READ_MAX, parseLogFilter, type AvdInfo, type ClientMsg, type DeviceCaps, type PhoneInfo, type Rotation } from "../../shared/protocol.ts";
 import { t } from "../../shared/i18n.ts";
-
-/** AI 能按的键：和页面左侧按键、键盘功能键用的是同一套名字。 */
-export const TOOL_KEYS = [
-  "GoBack", "GoHome", "AppSwitch", "Power", "AudioVolumeUp", "AudioVolumeDown",
-  "Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-] as const;
-
-/** 一次截图的尺寸和当时的方向：点击坐标按这张图算。 */
-export type Shot = { width: number; height: number; rotation: Rotation };
-
-/** 截图上的像素坐标 → 设备竖屏面板坐标；超出截图范围返回 null。 */
-export function shotToDevice(p: { x: number; y: number }, shot: Shot, device: { width: number; height: number }) {
-  if (!(p.x >= 0 && p.y >= 0 && p.x < shot.width && p.y < shot.height)) return null;
-  return toDevice(p, { left: 0, top: 0, width: shot.width, height: shot.height }, device, shot.rotation);
-}
-
-/** 从 a 滑到 b：按下、中间若干步移动、抬起，步间隔合计约 durationMs。 */
-export function swipeSteps(a: { x: number; y: number }, b: { x: number; y: number }, durationMs: number) {
-  const n = Math.max(2, Math.min(60, Math.round(durationMs / 16)));
-  const delayMs = durationMs / n;
-  const pts = [{ ...a, down: true, delayMs: 0 }];
-  for (let i = 1; i <= n; i++) {
-    pts.push({ x: Math.round(a.x + (b.x - a.x) * (i / n)), y: Math.round(a.y + (b.y - a.y) * (i / n)), down: true, delayMs });
-  }
-  pts.push({ ...b, down: false, delayMs: 0 });
-  return pts;
-}
+import { formatLogLines, shotToDevice, swipeSteps, TOOL_KEYS, type Shot } from "../../shared/tool-input.ts";
 
 /** 下面这些操作由 host 提供；工具只做参数检查、坐标换算和确认。 */
 export type ToolDeps = {
@@ -78,26 +51,6 @@ const str = (v: unknown, what: string) => {
   if (typeof v !== "string" || !v) throw new Error(`${what} is required`);
   return v;
 };
-/** 交给 AI 的日志：单行上限和总量上限，免得一次塞满对方的上下文。 */
-const LOG_LINE_MAX = 2000;
-const LOG_TOTAL_MAX = 100_000;
-const LOG_LEVELS: readonly LogLevel[] = ["V", "D", "I", "W", "E", "F"];
-
-/** 日志行转成「时间 pid 级别 tag: 内容」；超长的行截断，总量超了从最旧的丢。 */
-export function formatLogLines(lines: LogLine[]): { lines: string[]; truncated: boolean } {
-  const out: string[] = [];
-  let total = 0;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    let s = `${l.time} ${l.pid} ${l.level} ${l.tag}: ${l.msg}`;
-    if (s.length > LOG_LINE_MAX) s = s.slice(0, LOG_LINE_MAX - 1) + "…";
-    if (total + s.length > LOG_TOTAL_MAX) return { lines: out.reverse(), truncated: true };
-    total += s.length;
-    out.push(s);
-  }
-  return { lines: out.reverse(), truncated: false };
-}
-
 const NO_DEVICE = { ok: false, error: "No device connected: use droidpier_list_devices to see available devices, then droidpier_start_device to start one" };
 const DECLINED = { ok: false, error: "The user declined this operation on the page" };
 

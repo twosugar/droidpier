@@ -23,8 +23,9 @@ export const PROTOCOL_VERSION = 1;
  * 12：nshApps / nshOpen（App 里的 nsh 页面，可连本机 nsh dev）；日志过滤条件的 tag。
  * 13：hello 的 view：这条连接只看这一台设备，不跟着当前设备切换（分屏）；select 消息。
  * 14：ready 的 device.corners（iOS 模拟器屏幕的真实圆角）。
+ * 15：aiSessions（哪些 AI 会话在用哪台设备，页面标在设备上方）。
  */
-export const GATEWAY_LEVEL = 14;
+export const GATEWAY_LEVEL = 15;
 
 /** logcatRead 一次最多要多少行（WebMCP 的 droidpier_read_logcat）。 */
 export const LOGCAT_READ_MAX = 1000;
@@ -205,6 +206,9 @@ export function isIosSimUdid(s: string): boolean {
 }
 
 export type IosSimInfo = { udid: string; name: string; runtime: string; state: "shutdown" | "booting" | "booted" | "shutting-down" };
+
+/** 一个 AI 会话在用一台设备。device 是设备 id（ready 的 deviceId）；label 是页面上标的名字：「客户端 · 工作目录名」，如 claude-code · my-app。 */
+export type AiSession = { device: string; label: string };
 
 /** 创建 iOS 模拟器对话框的目录：装了的 iOS 系统版本（新的在前），每个版本能用的机型。 */
 export type IosCatalog = { runtimes: Array<{ id: string; name: string; devices: Array<{ id: string; name: string }> }> };
@@ -452,6 +456,8 @@ export type ServerMsg =
   | { t: "mumu"; list: MumuInfo[]; appClosed?: true }
   /** iOS 模拟器列表：本机装了 Xcode 时 hello 后发一次、之后有变化就发；没收到过就当没装或网关太旧。 */
   | { t: "iosSims"; list: IosSimInfo[] }
+  /** 在用设备的 AI 会话（经 droidpier mcp 连进来的 AI 客户端）：有的话 hello 后发一次，之后有变化就发。 */
+  | { t: "aiSessions"; list: AiSession[] }
   | { t: "iosCatalog"; rid: number; catalog?: IosCatalog; error?: string }
   | { t: "createIosSim"; rid: number; udid?: string; error?: string }
   | { t: "boot"; name: string; progress: string; error?: string }
@@ -672,7 +678,8 @@ export function parseClientMsg(raw: string): ClientMsg | null {
   }
 }
 
-const LOG_LEVELS: readonly LogLevel[] = ["V", "D", "I", "W", "E", "F"];
+/** 日志级别，从低到高。 */
+export const LOG_LEVELS: readonly LogLevel[] = ["V", "D", "I", "W", "E", "F"];
 
 /** Android 包名的写法（nsh 包的 id 也是这样）：会拼进 adb shell 命令，只认这些字符。 */
 export function isPkgName(v: unknown): v is string {
