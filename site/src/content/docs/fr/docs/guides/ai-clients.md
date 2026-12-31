@@ -1,7 +1,7 @@
 ---
 title: Clients IA (MCP)
 description: Permet à un client IA, comme Claude Code, de piloter les périphériques affichés par la page et de déboguer leurs pages H5, via le serveur MCP de la passerelle.
-sourceHash: 00d83711ced9
+sourceHash: 136152df9593
 ---
 
 `droidpier mcp` connecte un client IA qui parle le Model Context Protocol (MCP), comme Claude Code, à la passerelle. Le client peut alors utiliser les périphériques affichés par la page : lire les éléments à l'écran et en toucher un par son texte ou son id, prendre des captures d'écran, balayer, saisir du texte et appuyer sur des touches, ouvrir des liens, lancer et arrêter des applications, lire les journaux et le presse-papiers, et déboguer les pages H5 (les lister, exécuter du JavaScript dans l'une d'elles, lire sa console).
@@ -12,6 +12,7 @@ Le client passe par la passerelle plutôt que d'ouvrir sa propre connexion de d�
 
 - La passerelle en cours d'exécution, en arrière-plan (`droidpier start`) ou dans une fenêtre du Terminal. La passerelle en arrière-plan se met à jour toute seule ; MCP nécessite une version publiée le 2026-11-24 ou plus tard, et les outils qui pilotent l'écran une version publiée le 2026-12-29 ou plus tard. `ui_tree`, le toucher par texte ou par id, `open_url`, `launch_app` et `terminate_app` sont arrivés ensuite : si votre client ne liste pas `ui_tree`, la passerelle est plus ancienne. Exécutez à nouveau la commande d'installation pour mettre à jour une passerelle qui tourne dans une fenêtre du Terminal.
 - La page ouverte, affichant les périphériques que vous souhaitez que le client utilise.
+- Un client IA qui prend en charge la version `2026-07-28` de MCP. Les clients qui ne connaissent que des versions antérieures ne peuvent pas se connecter : mettez le client à jour.
 
 ## Ajout dans votre client {#add-it-to-your-client}
 
@@ -132,6 +133,7 @@ Voir [Sécurité](/fr/docs/reference/security/) pour le reste de la passerelle.
 | Problème | Que faire |
 |---|---|
 | `droidpier mcp` quitte car la passerelle n'est pas en cours d'exécution | Démarrez la passerelle avec `droidpier start`, puis reconnectez le client. |
+| Le client ne peut pas se connecter, ou un appel d'outil échoue, et l'erreur mentionne MCP `2026-07-28` | Le client utilise une version plus ancienne de MCP : mettez-le à jour. Si la passerelle vient de se mettre à jour, démarrez une nouvelle session dans le client. |
 | Les outils indiquent qu'aucun périphérique n'est connecté | Ouvrez la page et basculez vers un périphérique. |
 | `tap` ou `swipe` demande `ui_tree` ou une capture d'écran | Appelez d'abord `ui_tree` ou `screenshot` pour ce périphérique, puis à nouveau après sa rotation. |
 | `tap` indique que plusieurs éléments correspondent, ou aucun | Utilisez le texte exact ou l'id des candidats qu'il liste, donnez les deux, ou touchez la position donnée par `bounds`. Un élément hors de l'écran n'est pas trouvé : balayez d'abord jusqu'à lui. |

@@ -10,10 +10,10 @@ import { TASK_MAX, type McpClient } from "./mcp.ts";
 
 /**
  * `droidpier mcp` 每次连上网关先发的一行招呼（不是 MCP 消息）：告诉网关这头是谁，页面上好标出哪个 AI 会话在用设备。
- * dir 是它的工作目录；client 只在重新连上时带（客户端握手报过的名字，握手不会再来一遍）。
- * 旧网关把这一行当成没有 id 的通知，不回话。
+ * dir 是它的工作目录；task 只在重新连上时带（AI 用 name_session 说过的，不会再说一遍）。
+ * 客户端的名字不用带：每个请求里都有。
  */
-type Hello = { droidpier: "hello"; dir?: string; client?: string; task?: string };
+type Hello = { droidpier: "hello"; dir?: string; task?: string };
 const short = (v: unknown, max: number) => (typeof v === "string" && v ? v.slice(0, max) : undefined);
 
 /** 按行切：每行交给 onLine，最后不完整的一行留着等下一段。一个汉字的字节可能分在两段里，用 StringDecoder 接起来。 */
@@ -69,9 +69,7 @@ export async function listenMcp(opts: {
             const h = JSON.parse(l) as Hello;
             if (h?.droidpier === "hello") {
               const dir = short(h.dir, 400);
-              const client = short(h.client, 40);
               if (dir) who.dir = dir;
-              if (client) who.client ??= client;
               const task = short(h.task, TASK_MAX);
               if (task) who.task ??= task;
               return;
@@ -113,8 +111,7 @@ const RECONNECT_FOR_MS = 60_000;
  */
 export function pipeMcp(opts: { path: string; stdin: Readable; stdout: Writable; retryMs?: number; dir?: string }): Promise<void> {
   const retryMs = opts.retryMs ?? 500;
-  // 客户端握手时报的名字、AI 用 name_session 说的在做什么：重新连上网关时放进招呼里，页面上的标记不会变回去
-  let client: string | undefined;
+  // AI 用 name_session 说的在做什么：重新连上网关时放进招呼里，页面上的标记不会变回去
   let task: string | undefined;
   return new Promise((resolve, reject) => {
     let sock: net.Socket | null = null;
@@ -133,7 +130,8 @@ export function pipeMcp(opts: { path: string; stdin: Readable; stdout: Writable;
       try {
         const m = JSON.parse(line);
         if (m && m.id !== undefined && typeof m.method === "string") waiting.set(idKey(m.id), m.id);
-        if (m?.method === "initialize") client = short(m.params?.clientInfo?.name, 40) ?? client;
+        // 取消了的请求网关不再回话，断开时也不用替它回
+        if (m?.method === "notifications/cancelled") waiting.delete(idKey(m.params?.requestId));
         if (m?.method === "tools/call" && m.params?.name === "name_session") task = short(m.params.arguments?.name, TASK_MAX) ?? task;
       } catch {
         // 不是 JSON：照样转给网关，由它回解析错误
@@ -146,7 +144,7 @@ export function pipeMcp(opts: { path: string; stdin: Readable; stdout: Writable;
       s.once("connect", () => {
         first = false;
         sock = s;
-        s.write(`${JSON.stringify({ droidpier: "hello", dir: opts.dir, client, task } satisfies Hello)}\n`);
+        s.write(`${JSON.stringify({ droidpier: "hello", dir: opts.dir, task } satisfies Hello)}\n`);
         for (const l of queue.splice(0)) forward(l);
         if (ended) s.end();
       });
@@ -172,7 +170,7 @@ export function pipeMcp(opts: { path: string; stdin: Readable; stdout: Writable;
         if (gaveUp || first) return;
         if (ended) return resolve();
         // 断开时没回话的请求：网关不会再回了
-        for (const id of waiting.values()) writeOut(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: "Droidpier 网关重启了（可能在自动更新），这次请求没有结果，请重试" } }));
+        for (const id of waiting.values()) writeOut(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message: "Droidpier 网关重启了（可能在自动更新），这次请求没有结果，请重试" } }));
         waiting.clear();
         downSince ||= Date.now();
         if (Date.now() - downSince > RECONNECT_FOR_MS) {

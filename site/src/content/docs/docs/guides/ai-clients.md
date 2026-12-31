@@ -11,6 +11,7 @@ The client goes through the gateway instead of opening its own debugging connect
 
 - The gateway running, in the background (`droidpier start`) or in a Terminal window. The background gateway updates itself; MCP needs a version published on 2026-11-24 or later, and the tools that operate the screen need one published on 2026-12-29 or later. `ui_tree`, tapping by text or id, `open_url`, `launch_app` and `terminate_app` came after that: if your client does not list `ui_tree`, the gateway is older. Run the install command again to update a gateway that runs in a Terminal window.
 - The page open, showing the devices you want the client to use.
+- An AI client that supports the MCP version `2026-07-28`. Clients that only know earlier versions cannot connect: update the client.
 
 ## Add it to your client
 
@@ -131,6 +132,7 @@ See [Security](/docs/reference/security/) for the rest of the gateway.
 | Problem | What to do |
 |---|---|
 | `droidpier mcp` exits because the gateway is not running | Start the gateway with `droidpier start`, then reconnect the client. |
+| The client cannot connect, or a tool call fails, and the error names MCP `2026-07-28` | The client speaks an older MCP version: update it. If the gateway has just updated itself, start a new session in the client. |
 | The tools say no device is connected | Open the page and switch to a device. |
 | `tap` or `swipe` asks for `ui_tree` or a screenshot | Call `ui_tree` or `screenshot` for that device first, and again after it turns. |
 | `tap` says several elements match, or none | Use the exact text or the id from the candidates it lists, give both, or tap the position in `bounds`. An element that is off the screen is not found: swipe to it first. |
