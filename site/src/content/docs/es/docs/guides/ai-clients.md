@@ -1,7 +1,7 @@
 ---
 title: Clientes de IA (MCP)
 description: Permite a un cliente de IA, como Claude Code, manejar los dispositivos que muestra la página y depurar sus páginas H5, a través del servidor MCP del gateway.
-sourceHash: 00d83711ced9
+sourceHash: 136152df9593
 ---
 
 `droidpier mcp` conecta un cliente de IA que habla el Model Context Protocol (MCP), como Claude Code, al gateway. El cliente puede entonces usar los dispositivos que muestra la página: leer los elementos de la pantalla y tocar uno por su texto o su id, tomar capturas de pantalla, deslizar, escribir y pulsar teclas, abrir enlaces, iniciar y detener apps, leer los registros y el portapapeles, y depurar páginas H5 (listarlas, ejecutar JavaScript en una de ellas, leer su consola).
@@ -12,6 +12,7 @@ El cliente pasa por el gateway en lugar de abrir su propia conexión de depuraci
 
 - El gateway en ejecución, en segundo plano (`droidpier start`) o en una ventana de Terminal. El gateway en segundo plano se actualiza solo; MCP necesita una versión publicada el 2026-11-24 o posterior, y las herramientas que manejan la pantalla necesitan una publicada el 2026-12-29 o posterior. `ui_tree`, tocar por texto o id, `open_url`, `launch_app` y `terminate_app` llegaron después: si tu cliente no lista `ui_tree`, el gateway es más antiguo. Ejecuta el comando de instalación de nuevo para actualizar un gateway que se ejecuta en una ventana de Terminal.
 - La página abierta, mostrando los dispositivos que quieres que use el cliente.
+- Un cliente de IA compatible con la versión `2026-07-28` de MCP. Los clientes que solo conocen versiones anteriores no pueden conectarse: actualiza el cliente.
 
 ## Añádelo a tu cliente {#add-it-to-your-client}
 
@@ -132,6 +133,7 @@ Consulta [Seguridad](/es/docs/reference/security/) para el resto del gateway.
 | Problema | Qué hacer |
 |---|---|
 | `droidpier mcp` termina porque el gateway no está en ejecución | Inicia el gateway con `droidpier start` y luego vuelve a conectar el cliente. |
+| El cliente no puede conectarse, o falla una llamada a una herramienta, y el error menciona MCP `2026-07-28` | El cliente usa una versión anterior de MCP: actualízalo. Si el gateway acaba de actualizarse solo, inicia una nueva sesión en el cliente. |
 | Las herramientas dicen que no hay ningún dispositivo conectado | Abre la página y cambia a un dispositivo. |
 | `tap` o `swipe` pide `ui_tree` o una captura de pantalla | Llama primero a `ui_tree` o `screenshot` para ese dispositivo, y otra vez después de que gire. |
 | `tap` dice que coinciden varios elementos, o ninguno | Usa el texto exacto o el id de los candidatos que lista, da los dos, o toca la posición de `bounds`. Un elemento que está fuera de la pantalla no se encuentra: desliza primero hasta él. |

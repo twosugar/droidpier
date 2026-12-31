@@ -165,11 +165,13 @@ test("pipeMcp：网关重启（自动更新）时不退出：没回话的请求�
     assert.ok(f());
   };
   const ended = pipeMcp({ path, stdin, stdout, retryMs: 20 });
-  stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "claude-code" } } }) + "\n");
+  stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "first" }) + "\n");
   await until(() => out.length === 1);
   stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "name_session", arguments: { name: "查文案" } } }) + "\n");
   await until(() => out.length === 2);
   stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "hang" }) + "\n");
+  stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 4, method: "hang" }) + "\n");
+  stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 4 } }) + "\n");
   await new Promise((r) => setTimeout(r, 30));
   await a!.close();
   await until(() => out.some((m) => m.id === 2));
@@ -179,9 +181,8 @@ test("pipeMcp：网关重启（自动更新）时不退出：没回话的请求�
   const b = await listenMcp({ path, handle: jsonEcho, log: () => {} });
   await until(() => out.some((m) => m.id === 3));
   assert.equal(out.find((m) => m.id === 3).result, "later");
-  // 握手不会再来一遍：重新连上时由 droidpier mcp 把客户端的名字报给新网关
-  assert.equal(whos.at(-1)!.client, "claude-code");
-  // AI 说过的在做什么也一样：网关重启后页面上的标记不变回客户端的名字
+  assert.ok(!out.some((m) => m.id === 4), "取消了的请求不替网关回话");
+  // AI 说过的在做什么由 droidpier mcp 报给新网关：网关重启后页面上的标记不变回客户端的名字
   assert.equal(whos.at(-1)!.task, "查文案");
   stdin.end();
   await ended;

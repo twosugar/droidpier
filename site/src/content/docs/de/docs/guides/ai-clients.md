@@ -1,7 +1,7 @@
 ---
 title: KI-Clients (MCP)
 description: Lässt einen KI-Client wie Claude Code über den MCP-Server des Gateways die Geräte bedienen, die die Seite zeigt, und deren H5-Seiten debuggen.
-sourceHash: 00d83711ced9
+sourceHash: 136152df9593
 ---
 
 `droidpier mcp` verbindet einen KI-Client, der das Model Context Protocol (MCP) spricht, wie Claude Code, mit dem Gateway. Der Client kann dann die Geräte verwenden, die die Seite zeigt: die Elemente auf dem Bildschirm lesen und eines über seinen Text oder seine ID antippen, Screenshots machen, wischen, Text eingeben und Tasten drücken, Links öffnen, Apps starten und beenden, Logs und die Zwischenablage lesen und H5-Seiten debuggen (sie auflisten, JavaScript in einer ausführen, ihre Konsole lesen).
@@ -12,6 +12,7 @@ Der Client geht durch das Gateway, anstatt eine eigene Debug-Verbindung zu öffn
 
 - Das Gateway läuft, im Hintergrund (`droidpier start`) oder in einem Terminal-Fenster. Das Hintergrund-Gateway aktualisiert sich selbst; MCP benötigt eine am 2026-11-24 oder später veröffentlichte Version, und die Tools, die den Bildschirm bedienen, benötigen eine am 2026-12-29 oder später veröffentlichte. `ui_tree`, das Tippen über Text oder ID, `open_url`, `launch_app` und `terminate_app` kamen danach hinzu: Wenn Ihr Client `ui_tree` nicht auflistet, ist das Gateway älter. Führen Sie den Installationsbefehl erneut aus, um ein im Terminal-Fenster laufendes Gateway zu aktualisieren.
 - Die Seite ist geöffnet und zeigt die Geräte, die der Client verwenden soll.
+- Ein KI-Client, der die MCP-Version `2026-07-28` unterstützt. Clients, die nur ältere Versionen kennen, können sich nicht verbinden: Aktualisieren Sie den Client.
 
 ## Zu Ihrem Client hinzufügen {#add-it-to-your-client}
 
@@ -132,6 +133,7 @@ Weitere Informationen zum Gateway finden Sie unter [Sicherheit](/de/docs/referen
 | Problem | Was zu tun ist |
 |---|---|
 | `droidpier mcp` beendet sich, weil das Gateway nicht läuft | Starten Sie das Gateway mit `droidpier start`, und verbinden Sie den Client dann erneut. |
+| Der Client kann sich nicht verbinden oder ein Tool-Aufruf schlägt fehl, und der Fehler nennt MCP `2026-07-28` | Der Client spricht eine ältere MCP-Version: Aktualisieren Sie ihn. Wenn sich das Gateway gerade selbst aktualisiert hat, starten Sie im Client eine neue Sitzung. |
 | Die Tools sagen, kein Gerät ist verbunden | Öffnen Sie die Seite und wechseln Sie zu einem Gerät. |
 | `tap` oder `swipe` verlangt `ui_tree` oder einen Screenshot | Rufen Sie zuerst `ui_tree` oder `screenshot` für dieses Gerät auf, und erneut, nachdem es sich gedreht hat. |
 | `tap` sagt, dass mehrere Elemente passen oder keines | Verwenden Sie den genauen Text oder die ID aus den aufgelisteten Kandidaten, geben Sie beides an, oder tippen Sie auf die Position in `bounds`. Ein Element außerhalb des Bildschirms wird nicht gefunden: Wischen Sie zuerst dorthin. |
